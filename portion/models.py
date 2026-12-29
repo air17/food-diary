@@ -5,9 +5,10 @@ from math import isfinite
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 NAMES = ("kcal", "protein", "fat", "carbs", "sat_fat", "fiber", "sugar", "salt")
+CORE_NUTRIENTS = ("kcal", "protein", "fat", "carbs", "sat_fat")
 NutKey = Literal["kcal", "protein", "fat", "carbs", "sat_fat", "fiber", "sugar", "salt"]
 Number = Annotated[float, Field(ge=0, le=999999, allow_inf_nan=False)]
 Qty = Annotated[float, Field(gt=0, le=999999, allow_inf_nan=False)]
@@ -59,6 +60,8 @@ class Recipe(Model):
 
 
 class Food(Model):
+    ingredients: str = Field(default="", max_length=1800, exclude_if=lambda s: not s)
+    archived: bool = False
     recipe: list[Ingredient] = Field(default_factory=list, max_length=100)
     id: Key
     name: Short
@@ -88,10 +91,21 @@ class Entry(Model):
 
 class Profile(Model):
     timezone: str = "UTC"
-    kcal_goal: float = Field(default=2000, gt=0, le=50000)
-    protein_min: Number = 0
-    protein_max: Number = 0
+    kcal_goal: float | None = Field(default=2000, gt=0, le=50000, allow_inf_nan=False)
+    protein_min: Qty | None = None
+    protein_max: Qty | None = None
+    fat_min: Qty | None = None
+    fat_max: Qty | None = None
+    carbs_min: Qty | None = None
+    carbs_max: Qty | None = None
+    sat_fat_max: Qty | None = 22
+    fiber_min: Qty | None = 25
     rules: list[Note] = Field(default_factory=list, max_length=250)
+
+    @field_validator("protein_min", "protein_max", mode="before")
+    @classmethod
+    def old_unset_value(cls, v):
+        return None if v == 0 else v
 
     @model_validator(mode="after")
     def valid(self):
@@ -99,12 +113,35 @@ class Profile(Model):
             ZoneInfo(self.timezone)
         except (ValueError, ZoneInfoNotFoundError) as err:
             raise ValueError("Неизвестный часовой пояс") from err
-        if self.protein_min > self.protein_max:
-            raise ValueError("Проверь диапазон белка")
+        for key in ("protein", "fat", "carbs"):
+            low, high = getattr(self, f"{key}_min"), getattr(self, f"{key}_max")
+            if low is not None and high is not None and low > high:
+                raise ValueError("Нижняя граница не может быть выше верхней")
+        return self
+
+
+class BaselineField(Model):
+    estimated: bool = False
+    value: float = Field(ge=0, allow_inf_nan=False)
+    missing: int = Field(ge=0)
+    # A changed serving with an unknown nutrient can't have a precise numeric delta.
+    unknown_signature: str = Field(pattern=r"^(?:|[0-9a-f]{64})$")
+
+
+class SummaryBase(Model):
+    fields: dict[NutKey, BaselineField]
+    ambiguous: bool = False
+
+    @model_validator(mode="after")
+    def all_nutrients(self):
+        if set(self.fields) != set(NAMES):
+            raise ValueError("Неполная основа архивного итога")
         return self
 
 
 class Summary(Model):
+    completeness: Literal["final", "partial", "unknown"] = "unknown"
+    entry_baseline: SummaryBase | None = None
     day: date
     nutrients: Nutrition
     estimated: list[NutKey] = Field(default_factory=list, max_length=8)

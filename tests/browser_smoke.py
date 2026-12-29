@@ -1,6 +1,8 @@
 """Exercises actual UI via same-origin HTTP. Usage after running tests.ui_fixture."""
 
+import io
 import os
+from PIL import Image
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -46,13 +48,31 @@ def run(origin):
             expect(page.locator(".catalog-card")).to_have_count(1)
             page.locator("#searchfood").fill("нет-такой-еды")
             expect(page.locator(".catalog-card")).to_have_count(0)
-            page.locator("#searchfood").fill("")
+            page.locator("#searchfood").fill("овсян")
             expect(page.locator(".catalog-card")).to_have_count(1)
             page.locator(".catalog-card").get_by_role("button", name="Добавить порцию").click()
             expect(page.get_by_role("dialog")).to_be_visible()
             page.locator("#portionForm input[name=quantity]").fill("25")
             page.locator("#portionForm button[type=submit]").click()
             expect(page.locator(".hero .value b")).to_have_text("375")
+            # Archiving only hides the reusable card; its diary entry and edits survive.
+            nav.get_by_role("button", name="Каталог").click()
+            oats = page.locator(".catalog-card").filter(has_text="Овсяные хлопья")
+            oats.get_by_role("button", name="Изменить карточку").click()
+            page.locator("#foodForm [name=archived]").check()
+            page.locator("#foodForm button[type=submit]").click()
+            expect(oats).to_have_count(0)
+            page.locator("#catalogscope").select_option("archived")
+            card = oats
+            expect(card).to_contain_text("Карточка в архиве")
+            expect(card).to_contain_text("Оценка: клетчатка")
+            expect(card.get_by_role("button", name="Добавить порцию")).to_have_count(0)
+            card.get_by_role("button", name="Изменить карточку").click()
+            page.locator("#foodForm [name=archived]").uncheck()
+            page.locator("#foodForm button[type=submit]").click()
+            expect(card).to_have_count(0)
+            page.locator("#catalogscope").select_option("active")
+            expect(card).to_have_count(1)
             nav.get_by_role("button", name="История").click()
             expect(page.locator('[data-action=date][data-day="' + day + '"]')).to_be_visible()
             page.locator('[data-action=date][data-day="' + day + '"]').click()
@@ -61,9 +81,91 @@ def run(origin):
             expect(page.locator(".bars")).to_be_visible()
             page.get_by_role("button", name="30 дней").click()
             expect(page.locator(".bars")).to_be_visible()
+            expect(page.locator(".trend-day")).to_have_count(30)
+            archived = page.locator('.trend-day[data-day="2030-01-01"]')
+            (archived.tap if label == "mobile" else archived.click)()
+            detail = page.locator("#trend-detail")
+            expect(detail.locator(".trend-reading")).to_contain_text("1 875")
+            expect(detail).to_contain_text("По отдельным записям: 300")
+            archived.focus()
+            page.keyboard.press("ArrowRight")
+            expect(page.locator(".trend-day[aria-pressed=true]")).to_have_attribute(
+                "data-day", "2030-01-02"
+            )
+            await_archive = page.locator('.trend-day[data-day="2030-01-01"]')
+            await_archive.click()
+            page.get_by_label("Показатель графика").select_option("protein")
+            expect(detail.locator(".trend-reading")).to_contain_text("(?)")
+            page.get_by_role("button", name="90 дней").click()
+            expect(page.locator(".trend-day")).to_have_count(90)
+            expect(page.locator(".trend-day[aria-pressed=true]")).to_have_attribute(
+                "data-day", "2030-01-01"
+            )
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth+1"), (
                 "horizontal overflow"
             )
+            detail.get_by_role("button", name="Открыть записи за день →").click()
+            expect(page.locator("#selectdate")).to_have_value("2030-01-01")
+            expect(page.locator(".hero .value b")).to_have_text("≈1 875")
+            # Genuine saved settings: an unset goal removes its scale; uncertain values are never green.
+            expect(page.locator('[data-goal="kcal"]')).to_contain_text("Приблизительно")
+            nav.get_by_role("button", name="Настройки").click()
+            for k in [
+                "kcal_goal",
+                "protein_min",
+                "protein_max",
+                "fat_min",
+                "fat_max",
+                "carbs_min",
+                "carbs_max",
+                "fiber_min",
+                "sat_fat_max",
+            ]:
+                page.locator('#profile [name="' + k + '"]').fill("")
+            page.locator("#profile button[type=submit]").click()
+            expect(page.locator("#toast")).to_have_text("Сохранено")
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            expect(page.locator(".hero .value b")).to_have_text("≈1 875")
+            expect(page.locator(".goal-line")).to_have_count(0)
+            nav.get_by_role("button", name="Настройки").click()
+            page.locator('#profile [name="kcal_goal"]').fill("375")
+            page.locator('#profile [name="fat_max"]').fill("3")
+            page.locator('#profile [name="protein_min"]').fill("40")
+            page.locator('#profile [name="fiber_min"]').fill("3")
+            page.locator("#profile button[type=submit]").click()
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            page.locator("#selectdate").fill(day)
+            expect(page.locator('[data-goal="kcal"]')).to_have_class("goal-line goal-met")
+            expect(page.locator('[data-goal="fat"]')).to_contain_text("Выше")
+            expect(page.locator('[data-goal="protein"]')).to_contain_text("До цели")
+            expect(page.locator('[data-goal="fiber"]')).to_contain_text("Приблизительно")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth+1")
+            page.locator("#selectdate").fill(day)
+            expect(page.locator(".hero .value b")).to_have_text("375")
+            nav.get_by_role("button", name="Дневник").click()
+            page.get_by_role("button", name="Фото этикетки", exact=True).click()
+            photo = io.BytesIO()
+            Image.new("RGB", (18, 12), "white").save(photo, format="PNG")
+            image = {"name": "synthetic.png", "mimeType": "image/png", "buffer": photo.getvalue()}
+            page.locator("#labelFile").set_input_files(image)
+            expect(page.locator("#labelPreview img")).to_be_visible()
+            page.get_by_role("button", name="Убрать фото").click()
+            expect(page.get_by_role("button", name="Распознать")).to_be_disabled()
+            page.locator("#labelFile").set_input_files(image)
+            page.locator("#labelPhoto [name=note]").fill("Синтетическое фото")
+            page.get_by_role("button", name="Распознать").click()
+            expect(page.locator("#foodForm [name=kcal]")).to_have_value("235")
+            expect(page.locator("#foodForm [name=protein]")).to_have_value("")
+            expect(page.locator("#foodForm [name=est][value=fat]")).to_be_checked()
+            expect(page.locator("#foodForm [name=ingredients]")).to_have_value("Тестовый состав")
+            # Confirm draft manually; no meal should appear automatically.
+            name = "Этикетка " + label
+            page.locator("#foodForm [name=name]").fill(name)
+            page.locator("#foodForm button[type=submit]").click()
+            page.locator("#searchfood").fill(name)
+            expect(page.locator(".catalog-card").filter(has_text=name)).to_have_count(1)
+            nav.get_by_role("button", name="Дневник").click()
+            expect(page.locator(".hero .value b")).to_have_text("375")
             nav.get_by_role("button", name="Настройки").click()
             expect(page.get_by_role("heading", name="Android · Health Connect")).to_be_visible()
             page.get_by_role("button", name="Выйти", exact=True).click()

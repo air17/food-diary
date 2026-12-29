@@ -11,6 +11,9 @@ import tempfile
 from pathlib import Path
 
 
+from . import labels
+
+
 class ModelError(Exception):
     """Fixed public message only. Provider output must not leak via logs/errors."""
 
@@ -78,6 +81,18 @@ base_qty единиц unit. quantity — абсолютное число g/ml/pc
 отдельно: если человек добавляет еду без уточнения даты, это выбранная страница.
 Для ответа на вопрос учитывай агрегаты, пропущенные дни и оценки. Не суммируй заново
 контрольные итоги вместе с отдельными записями. Вопрос о записанном не меняет журнал."""
+
+LABEL_OUTPUT = schema_obj(
+    {
+        "name": nullable(STR),
+        "unit": nullable({"type": "string", "enum": ["g", "ml", "pc"]}),
+        "base_qty": nullable(NUM),
+        "nutrients": NUTRIENTS,
+        "estimated": {"type": "array", "items": {"type": "string", "enum": list(NUTRIENTS["properties"])}},
+        "ingredients": nullable(STR),
+        "message": STR,
+    }
+)
 
 OVERRIDES = (
     'web_search="disabled"',
@@ -207,7 +222,7 @@ async def _run(proc, work, context, model):
         "dynamicTools": [],
         "environments": [],
         "allowProviderModelFallback": False,
-        "baseInstructions": SYSTEM,
+        "baseInstructions": labels.INSTRUCTIONS if labels.TAG in context else SYSTEM,
         "config": session_config,
         "serviceName": "portion_diary",
     }
@@ -227,7 +242,7 @@ async def _run(proc, work, context, model):
         or sb.get("type") != "readOnly"
         or sb.get("networkAccess", False) is not False
     ):
-        raise ModelError("Codex не подтвердил изолированный текстовый режим. Личные данные не отправлены.")
+        raise ModelError("Codex не подтвердил изолированный режим. Личные данные не отправлены.")
     cursor = None
     seen = set()
     while True:
@@ -257,13 +272,19 @@ async def _run(proc, work, context, model):
         raise ModelError("Codex не отключил хуки. Личные данные не отправлены.")
     if context == {"__portion_probe": "isolation"}:
         return {"mode": "answer", "message": "isolated", "actions": []}
-    # Only now send the owner's material. No raw photos, auth info or filesystem paths are provided.
+    # Only after all isolation checks send either diary text OR a sanitized label with its comment.
+    is_photo = labels.TAG in context
+    inputs = (
+        labels.turn_input(context)
+        if is_photo
+        else [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
+    )
     ret = await io.rpc(
         "turn/start",
         {
             "threadId": tid,
-            "input": [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}],
-            "outputSchema": OUTPUT,
+            "input": inputs,
+            "outputSchema": LABEL_OUTPUT if is_photo else OUTPUT,
             "environments": [],
         },
         collect=True,
@@ -328,7 +349,7 @@ async def run(context, bin_path=None, model=None, timeout=85):
                 stderr=asyncio.subprocess.DEVNULL,
                 env=codex_env(),
                 start_new_session=True,
-                limit=1 << 20,
+                limit=MAX_FRAME,  # app-server may echo a bounded inline image in item/started
             )
         except OSError as e:
             raise ModelError("Не удалось запустить установленный Codex CLI.") from e
@@ -345,7 +366,7 @@ async def run(context, bin_path=None, model=None, timeout=85):
             await proc.wait()
 
 
-MAX_FRAME = 1024 * 1024
+MAX_FRAME = 3 * 1024 * 1024
 
 
 async def read_frame(reader):

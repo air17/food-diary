@@ -44,6 +44,21 @@ for line in sys.stdin:
         # Interleaving before ack is allowed by the actual JSONL protocol.
         ctx = json.loads(p["input"][0]["text"])
         obj = {"mode": "answer", "message": "Демо: " + str(ctx.get("request", "")), "actions": []}
+        if len(p["input"]) > 1:
+            image = p["input"][1]
+            assert set(p["input"][0]) == {"type", "text", "text_elements"}
+            assert set(ctx) == {"comment"} and image["type"] == "image"
+            assert image["url"].startswith("data:image/jpeg;base64,/9j/") and image["detail"] == "high"
+            assert "ingredients" in p["outputSchema"]["properties"] and not p["environments"]
+            obj = {
+                "name": "Проверка фото",
+                "base_qty": 100,
+                "unit": "g",
+                "ingredients": None,
+                "nutrients": {"kcal": 300},
+                "estimated": [],
+                "message": "Сверь этикетку",
+            }
         text = json.dumps(obj, ensure_ascii=False) if mode != "garbled" else "???"
         emit(
             {

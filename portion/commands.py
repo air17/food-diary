@@ -176,7 +176,7 @@ def context(c, row):
         x[0]: x[1] for x in c.execute("SELECT food,COUNT(*) FROM entries WHERE removed=0 GROUP BY food")
     }
     fs = sorted(
-        foods(c),
+        foods(c, include_archived=False),
         key=lambda f: (
             -len(words & tokens(" ".join([f["name"], *f["aliases"]]))),
             -used.get(f["id"], 0),
@@ -243,9 +243,14 @@ def validate_plan(c, p, cr):
                 raise ValueError("Подмена продукта требует отдельной записи")
             if a.kind == "update" and a.quantity is None:
                 raise ValueError("Не указано количество")
-        if a.food_id and (
-            a.food_id not in cr["food_ids"]
-            or hashlib.sha256(enc(getfood(c, a.food_id)).encode()).hexdigest() != cr["food_ids"][a.food_id]
+        if (
+            a.kind == "add"
+            and a.food_id
+            and (
+                a.food_id not in cr["food_ids"]
+                or hashlib.sha256(enc(getfood(c, a.food_id)).encode()).hexdigest()
+                != cr["food_ids"][a.food_id]
+            )
         ):
             raise Conflict("Каталог изменился во время разбора")
     return p
