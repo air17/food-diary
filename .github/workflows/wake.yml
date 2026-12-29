@@ -1,0 +1,87 @@
+name: Notify Portion updater
+on:
+  workflow_run:
+    workflows: ["Portion CI"]
+    types: [completed]
+    branches: [main]
+permissions: {}
+jobs:
+  notify:
+    if: >-
+      vars.PORTION_WAKE_ENABLED == 'true' &&
+      github.repository == 'air17/food-diary' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_sha == github.sha
+    concurrency:
+      group: portion-production-wake
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    timeout-minutes: 15
+    steps:
+      - name: Confirm the tested main revision is still current
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ $TESTED_SHA =~ ^[0-9a-f]{40}$ ]]
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ $actual == "$TESTED_SHA" ]]; then echo 'current=true' >>"$GITHUB_OUTPUT"
+          else echo 'Superseded; no wake sent.'; fi
+      # Never checkout a PR, consume a workflow artifact, or run tested application code here.
+      - name: Signal and verify the private server
+        if: steps.gate.outputs.current == 'true'
+        env:
+          WAKE_HOST: ${{ secrets.PORTION_WAKE_HOST }}
+          WAKE_PORT: ${{ secrets.PORTION_WAKE_PORT }}
+          HOST_KEY: ${{ secrets.PORTION_WAKE_HOST_KEY }}
+          PRIVATE_KEY: ${{ secrets.PORTION_WAKE_PRIVATE_KEY }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${WAKE_PORT:-22}
+          [[ $WAKE_HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ && $port =~ ^[0-9]{1,5}$ ]]
+          (( 10#$port >= 1 && 10#$port <= 65535 ))
+          [[ $HOST_KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ && -n $PRIVATE_KEY ]]
+          dir=$(mktemp -d "$RUNNER_TEMP/portion-wake.XXXXXXXX")
+          trap 'rm -rf -- "$dir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" >"$dir/key"
+          unset PRIVATE_KEY
+          printf 'portion-ci-trusted %s\n' "$HOST_KEY" >"$dir/known_hosts"
+          ssh-keygen -l -f "$dir/known_hosts" >/dev/null
+          # Never send any key except this restricted identity; require the operator-pinned host key.
+          call_host() {
+            timeout 12s ssh -F /dev/null -nT -l portion-wake -p "$port" -i "$dir/key" \
+              -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 \
+              -o IdentitiesOnly=yes -o IdentityAgent=none -o PreferredAuthentications=publickey \
+              -o ClearAllForwardings=yes -o ForwardAgent=no -o HostKeyAlgorithms=ssh-ed25519 \
+              -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null \
+              -o HostKeyAlias=portion-ci-trusted -o UserKnownHostsFile="$dir/known_hosts" -- "$WAKE_HOST" "$1"
+          }
+          if ! ack=$(call_host wake) || [[ $ack != queued ]]; then
+            echo '::error::Wake did not succeed. The independent update timer remains available.'
+            exit 1
+          fi
+          # A successful SSH connection alone does not mean the release was activated.
+          deadline=$((SECONDS + 720))
+          while (( SECONDS < deadline )); do
+            observed=$(call_host status) || observed=pending
+            if [[ $observed == "$TESTED_SHA" ]]; then
+              echo "Confirmed: exact main $TESTED_SHA is active and locally healthy."
+              exit 0
+            fi
+            # A newer push may legitimately win. Do not mark the old SHA deployed.
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [[ $actual != "$TESTED_SHA" ]]; then echo 'Superseded while waiting; no confirmation for this SHA.'; exit 0; fi
+            sleep 12
+          done
+          echo '::error::No healthy receipt for the tested SHA; check the update and activation journals.'
+          exit 1

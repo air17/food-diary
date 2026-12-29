@@ -1,0 +1,15 @@
+# Dedicated signal-only user; the application and existing SSH users are unchanged.
+Match User portion-wake
+    AuthorizedKeysFile /etc/portion/ci-wake.authorized_keys
+    AuthorizedKeysCommand none
+    AuthenticationMethods publickey
+    PubkeyAuthentication yes
+    PubkeyAcceptedAlgorithms ssh-ed25519
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitTTY no
+    PermitTunnel no
+    PermitUserRC no
+    DisableForwarding yes
+    ForceCommand portion-ci-gate
+Match all
