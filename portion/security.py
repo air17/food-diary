@@ -32,10 +32,21 @@ def password_ok(c, password):
     return hmac.compare_digest(guess.hex(), saved["hash"])
 
 
-def session_new(c):
+DEVICE_TTL = 365 * 86400
+
+
+def invite(c, ttl=3600):
+    now = int(time.time())
+    code = secrets.token_urlsafe(32)
+    c.execute("DELETE FROM invites WHERE expires<=?", (now,))
+    c.execute("INSERT INTO invites VALUES(?,?)", (tokenhash(code), now + ttl))
+    return code
+
+
+def session_new(c, ttl=SESSION_TTL):
     token = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
-    expires = int(time.time()) + SESSION_TTL
+    expires = int(time.time()) + ttl
     c.execute("DELETE FROM sessions WHERE expires<?", (int(time.time()),))
     c.execute("INSERT INTO sessions VALUES(?,?,?)", (tokenhash(token), csrf, expires))
     return token, csrf

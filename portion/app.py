@@ -41,10 +41,14 @@ from .db import (
 )
 from .models import Command, Entry, EntryEdit, Food, Login, Model, Profile, Recipe, Nutrition, NAMES
 from .db import ratio, scalar
-from .security import COOKIE, SESSION_TTL, RateLimit, password_ok, session_new
+from .security import COOKIE, DEVICE_TTL, SESSION_TTL, RateLimit, password_ok, session_new
 from .settings import Settings
 
 ASSETS = Path(__file__).resolve().parent / "web"
+
+
+class Claim(Model):
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class Revision(Model):
@@ -93,6 +97,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     cfg = settings or Settings.env()
     store = Store(cfg.data)
     limiter = RateLimit()
+    cookie = "__Host-" + COOKIE if cfg.origin.startswith("https:") else COOKIE
     login_lock = asyncio.Lock()
 
     @asynccontextmanager
@@ -153,7 +158,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         return JSONResponse({"detail": "Проверь поля, дату, количество и единицы измерения."}, 422)
 
     def session(req: Request):
-        raw = req.cookies.get(COOKIE, "")
+        raw = req.cookies.get(cookie, "")
         with store.open() as c:
             row = c.execute(
                 "SELECT csrf FROM sessions WHERE token=? AND expires>?", (tokenhash(raw), int(time.time()))
@@ -183,7 +188,9 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         try:
             value = session(req)
         except HTTPException:
-            return {"authenticated": False}
+            with store.open() as c:
+                enabled = c.execute("SELECT 1 FROM meta WHERE k='pw'").fetchone() is not None
+            return {"authenticated": False, "password_enabled": enabled}
         return {"authenticated": True, "csrf": value}
 
     @app.post("/api/login")
@@ -201,11 +208,27 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 raise HTTPException(401, "Неверный пароль")
         with store.open(write=True) as c:
             token, csrf = session_new(c)
+        return signed_in(token, csrf, SESSION_TTL)
+
+    @app.post("/api/device")
+    def device(data: Claim, req: Request):
+        if req.headers.get("origin") != cfg.origin:
+            raise HTTPException(403, "Открой ссылку в браузере")
+        with store.open(write=True) as c:
+            used = c.execute(
+                "DELETE FROM invites WHERE digest=? AND expires>?", (tokenhash(data.code), int(time.time()))
+            )
+            if not used.rowcount:
+                raise HTTPException(401, "Ссылка уже использована или истекла. Запроси новую.")
+            token, csrf = session_new(c, DEVICE_TTL)
+        return signed_in(token, csrf, DEVICE_TTL)
+
+    def signed_in(token, csrf, ttl):
         res = JSONResponse({"authenticated": True, "csrf": csrf})
         res.set_cookie(
-            COOKIE,
+            cookie,
             token,
-            max_age=SESSION_TTL,
+            max_age=ttl,
             httponly=True,
             secure=cfg.origin.startswith("https:"),
             samesite="strict",
@@ -216,9 +239,9 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     @app.post("/api/logout", dependencies=private)
     def logout(req: Request):
         with store.open(write=True) as c:
-            c.execute("DELETE FROM sessions WHERE token=?", (tokenhash(req.cookies[COOKIE]),))
+            c.execute("DELETE FROM sessions WHERE token=?", (tokenhash(req.cookies[cookie]),))
         res = JSONResponse({"ok": True})
-        res.delete_cookie(COOKIE, path="/")
+        res.delete_cookie(cookie, path="/", secure=cfg.origin.startswith("https:"))
         return res
 
     @app.get("/api/profile", dependencies=private)
