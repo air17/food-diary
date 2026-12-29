@@ -128,7 +128,7 @@ async function api(url, method = "GET", data) {
     throw Error("Сервер не ответил в формате дневника.");
   }
   if (!res.ok) {
-    if (res.status === 401 && url != "/api/login") {
+    if (res.status === 401 && url != "/api/login" && url != "/api/device") {
       S.csrf = "";
       login();
     }
@@ -158,9 +158,25 @@ function shell(s) {
   root.removeAttribute("aria-busy");
   root.innerHTML = `<div class="layout"><aside class="side" aria-label="Разделы">${brand()}${navLinks()}</aside><div class="main"><div class="topbar"><span class="eyebrow">Личный дневник питания</span>${brand(true)}</div>${s}</div><nav class="bottomnav" aria-label="Мобильная навигация">${navLinks()}</nav></div>`;
 }
-function login() {
+let passwordEnabled = false;
+function login(code = "") {
   clearTimeout(timer);
   root.removeAttribute("aria-busy");
+  if (code || !passwordEnabled) {
+    root.innerHTML = `<div class="login"><div class="loginbox">${brand()}<div><h1>Твой дневник</h1><p class="muted small">${code ? "Сохрани ключ только в своём браузере. Он откроет доступ ко всему дневнику на год. В приватном режиме ключ не сохранится." : "Для входа открой одноразовую ссылку в этом браузере."}</p></div>${code ? '<button class="primary" id="claim">Сохранить ключ</button>' : ''}<p class="errorline" role="alert"></p></div></div>`;
+    if (code) document.querySelector("#claim").onclick = async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      try {
+        await api("/api/device", "POST", { code });
+        location.reload();
+      } catch (err) {
+        root.querySelector(".errorline").textContent = err.message;
+        button.disabled = false;
+      }
+    };
+    return;
+  }
   root.innerHTML = `<div class="login"><div class="loginbox">${brand()}<div><h1>Твой дневник</h1><p class="muted small">Войди, чтобы добавить еду и открыть историю.</p></div><form id="loginForm" class="form"><label>Пароль<input required type="password" autocomplete="current-password" name="password" maxlength="512"></label><button class="primary" type="submit">Войти</button><p class="errorline" role="alert"></p></form></div></div>`;
 }
 function agg(d, k) {
@@ -885,6 +901,7 @@ async function handleAct(b) {
     return show("settings");
   }
   if (a === "logout") {
+    if (!passwordEnabled && !confirm("Удалить ключ этого браузера? Для повторного входа понадобится новая ссылка.")) return;
     await api("/api/logout", "POST");
     Object.assign(S, {
       csrf: "",
@@ -898,7 +915,7 @@ async function handleAct(b) {
       reply: null,
       week: [],
     });
-    login();
+    location.reload();
   }
 }
 root.addEventListener("click", click);
@@ -1160,7 +1177,13 @@ modal.addEventListener("close", () => {
 });
 (async () => {
   try {
+    const match = /^#device=([a-zA-Z0-9_-]{43})$/.exec(location.hash);
+    if (match) {
+      window.history.replaceState(null, "", "/");
+      return login(match[1]);
+    }
     let r = await api("/api/session");
+    passwordEnabled = r.password_enabled;
     if (!r.authenticated) return login();
     S.csrf = r.csrf;
     await show("diary");

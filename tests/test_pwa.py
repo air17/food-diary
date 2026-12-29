@@ -36,7 +36,9 @@ class PwaTest(unittest.TestCase):
                 self.assertEqual(client.get("/pwa/other.png").status_code, 404)
                 self.assertEqual(client.get("/sw.js").headers["cache-control"], "no-store")
                 self.assertEqual(client.get("/api/export").status_code, 401)
-                self.assertEqual(client.get("/api/session").json(), {"authenticated": False})
+                self.assertEqual(
+                    client.get("/api/session").json(), {"authenticated": False, "password_enabled": False}
+                )
 
     def test_old_release_asset_compatibility(self):
         allow = mod("fetch-release.py").safe_runtime

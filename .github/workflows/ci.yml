@@ -48,3 +48,4 @@ jobs:
           for i in {1..50}; do curl -fsS http://127.0.0.1:8766/healthz >/dev/null && break; sleep .3; done
           python -m tests.browser_smoke
           python -m tests.pwa_browser
+          python -m tests.device_browser

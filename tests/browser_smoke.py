@@ -27,6 +27,7 @@ def run(origin):
             day = "2030-01-02" if label == "desktop" else "2030-01-03"
             page.locator("#selectdate").fill(day)
             expect(page.locator("#selectdate")).to_have_value(day)
+            expect(page.get_by_role("heading", name="Дневник", exact=True)).to_be_visible()
             page.locator("#phrase").fill("Овсяные хлопья, 50 г")
             page.get_by_role("button", name="Отправить").click()
             expect(page.locator("#jobarea")).to_contain_text("Записано", timeout=15000)

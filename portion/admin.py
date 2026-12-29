@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from .db import Conflict, Missing, Store, export_pack, import_pack
 from .models import Transfer
 from .reconcile import reconcile_pack
-from .security import password_set
+from .security import password_set, invite
 from .settings import Settings
 
 
@@ -22,6 +22,8 @@ def parser():
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
     sub.add_parser("password")
+    sub.add_parser("invite")
+    sub.add_parser("revoke-all")
     i = sub.add_parser("import")
     i.add_argument("path", type=Path)
     i.add_argument("--apply", action="store_true")
@@ -65,7 +67,15 @@ def main(argv=None):
     else:
         s.init()
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-    if a.cmd == "password":
+    if a.cmd == "invite":
+        with s.open(write=True) as c:
+            code = invite(c)
+        print(Settings.env().origin + "/#device=" + code)
+    elif a.cmd == "revoke-all":
+        with s.open(write=True) as c:
+            c.execute("DELETE FROM invites")
+            c.execute("DELETE FROM sessions")
+    elif a.cmd == "password":
         first = getpass.getpass("Новый пароль (от 12 символов): ")
         if first != getpass.getpass("Повтори пароль: "):
             raise ValueError("Пароли не совпали")
