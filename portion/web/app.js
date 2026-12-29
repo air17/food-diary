@@ -1,3 +1,4 @@
+import { assessGoal, goalSymbols, goalSummary } from "./goals.js";
 import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
@@ -156,7 +157,8 @@ function brand(mob = false) {
 }
 function shell(s) {
   root.removeAttribute("aria-busy");
-  root.innerHTML = `<div class="layout"><aside class="side" aria-label="Разделы">${brand()}${navLinks()}</aside><div class="main"><div class="topbar"><span class="eyebrow">Личный дневник питания</span>${brand(true)}</div>${s}</div><nav class="bottomnav" aria-label="Мобильная навигация">${navLinks()}</nav></div>`;
+  const quickEntry = S.page === "diary" ? btn("focusentry", ic("plus", 16) + " Записать еду", "quick-entry") : "";
+  root.innerHTML = `<div class="layout"><aside class="side" aria-label="Разделы">${brand()}${navLinks()}</aside><div class="main"><div class="topbar"><span class="eyebrow">Личный дневник питания</span>${brand(true)}${quickEntry}</div>${s}</div><nav class="bottomnav" aria-label="Мобильная навигация">${navLinks()}</nav></div>`;
 }
 let passwordEnabled = false;
 function login(code = "") {
@@ -203,60 +205,51 @@ function totalsNote(d) {
     ? '<p class="statsnote">«+ ?» — известная часть суммы. «(?)» — итог требует сверки.</p>'
     : "";
 }
-const plate =
-  '<svg class="plate" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#285342"/><circle cx="50" cy="50" r="40" fill="none" stroke="#719174"/><circle cx="50" cy="50" r="27" fill="none" stroke="#719174"/><path d="M50 50 68 14a40 40 0 0 1 17 56z" fill="#d9f785"/><path d="m18 72 12-24m-5 27 12-24m-5 27 12-24" stroke="#a4bd91" stroke-width="2"/></svg>';
 const goalFields = ["kcal_goal", "protein_min", "protein_max", "fat_min", "fat_max", "carbs_min", "carbs_max", "sat_fat_max", "fiber_min"];
-function goalBounds(metric) {
-  const p = S.profile;
-  if (metric === "kcal") return [p.kcal_goal, p.kcal_goal];
-  return [p[metric + "_min"], p[metric + "_max"]];
+const goalKeys = ["kcal", "protein", "fat", "carbs", "sat_fat", "fiber"];
+const goal = (d, key) => assessGoal(d, key, S.profile);
+const goalTone = g => "tone-" + (g?.tone ?? "plain");
+function caption(g) {
+  if (!g) return "";
+  return '<span class="goal-caption"><span class="status-symbol" aria-hidden="true">' +
+    goalSymbols[g.tone] + '</span>' + h(g.note) + '</span>';
 }
-function goalLine(d, metric) {
-  const [low, high] = goalBounds(metric);
-  if (!(low > 0) && !(high > 0)) return ""; // An unset goal is not zero or "bad".
-  const suffix = " " + unit(metric);
-  const target = low && high
-    ? (low === high ? fmt(high) : fmt(low) + "–" + fmt(high)) + suffix
-    : low ? "от " + fmt(low) + suffix : "до " + fmt(high) + suffix;
-  const t = agg(d, metric), v = t?.value, top = high || low;
-  let kind, note;
-  if (v == null || t.missing || t.uncertain || d.reference?.completeness === "partial") {
-    kind = "unknown";
-    note = v == null ? "Нет данных" : "Данные неполные";
-  } else if (high && v > high) {
-    kind = "over";
-    note = "Выше на " + fmt(v - high) + suffix;
-  } else if (low && v < low) {
-    kind = "working";
-    note = "До цели " + fmt(low - v) + suffix;
-  } else if (t.estimated) {
-    kind = "unknown";
-    note = "Около ориентира";
-  } else if (d.reference && (d.reference.completeness ?? "unknown") === "unknown") {
-    kind = "unknown";
-    note = "Полнота дня не подтверждена";
-  } else if (!low && d.reference?.completeness !== "final") {
-    kind = "working";
-    note = "До предела " + fmt(high - v) + suffix;
-  } else {
-    kind = "met";
-    note = low && high && low !== high ? "В диапазоне" : low ? "Цель достигнута" : "В пределах";
-  }
-  if (t?.estimated) note = "Приблизительно · " + note;
-  const max = Math.max(1e-6, top);
-  const val = Math.max(0, Math.min(v ?? 0, max));
-  return '<div class="goal-line goal-' + kind + '" data-goal="' + metric + '"><progress max="' + max + '" value="' + val +
-    '" aria-label="' + h(labels[metric] + ": " + note + ". Ориентир: " + target) + '"></progress><span>' +
-    h(note) + ' <span class="goal-target">· ' + h(target) + '</span></span></div>';
+function goalLine(d, key, g = goal(d, key)) {
+  if (!g) return "";
+  const progress = g.tone === "unknown" ? "" :
+    '<progress aria-hidden="true" max="' + g.limit + '" value="' +
+    Math.max(0, Math.min(g.value, g.limit)) + '"></progress>';
+  const context = g.qualifier ? '<span class="goal-quality' + (g.partial ? '' : ' sr') + '">' + h(g.qualifier) + '</span>' : "";
+  return '<div class="goal-line goal-' + g.tone + '" data-goal="' + key + '">' + progress +
+    '<div class="goal-copy">' + caption(g) + '<span class="goal-target">' + h(g.target) + '</span></div>' + context + '</div>';
 }
+const energyGlyph = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13.5 2-9 12H11l-.5 8 9-12H13z"/></svg>';
 function hero(d) {
-  return '<section class="hero" aria-label="Калории за день">' + plate + '<p>Энергия за день</p><p class="value"><b>' +
-    h(nt(d,"kcal")) + '</b><small>ккал</small></p>' + goalLine(d,"kcal") + '</section>';
+  const g = goal(d, "kcal");
+  return '<section class="hero goal-surface ' + goalTone(g) + '" aria-label="Калории за день">' +
+    '<div class="energy-heading"><span>Энергия за день</span>' + energyGlyph + '</div>' +
+    '<p class="value"><b>' + h(nt(d,"kcal")) + '</b><small>ккал</small></p>' + goalLine(d, "kcal", g) + '</section>';
 }
-function macros(d) {
-  return '<section class="card"><div class="nutrient-lines">' + ["protein","fat","carbs","sat_fat","fiber"].map(k =>
-    '<div class="nutrient-row"><div class="between"><span>' + labels[k] + '</span><strong>' + h(nt(d,k)) + ' г</strong></div>' + goalLine(d,k) + '</div>'
-  ).join("") + '</div>' + totalsNote(d) + '</section>';
+function dailyBalance(d) {
+  const goals = goalKeys.map(k => goal(d, k));
+  const metrics = d.count || d.reference ? goalKeys.slice(1) : [];
+  const configured = metrics.filter(k => goal(d,k));
+  const untracked = metrics.filter(k => !goal(d,k));
+  const summary = goalSummary(goals);
+  const allMet = summary && goals.filter(Boolean).every(g => g.within);
+  const rows = configured.map(k => {
+    const g = goal(d, k);
+    return '<div class="nutrient-row goal-surface ' + goalTone(g) + '"><div class="nutrient-reading"><span>' + labels[k] +
+      '</span><strong>' + h(nt(d,k)) + ' <small>г</small></strong></div>' + goalLine(d,k,g) + '</div>';
+  }).join("");
+  const approximate = goalKeys.some(k => agg(d, k)?.estimated);
+  const partial = d.reference && d.reference.completeness !== "final";
+  const raw = untracked.map(k => '<div><dt>' + labels[k] + '</dt><dd>' + h(nt(d,k)) + ' г</dd></div>').join("");
+  return '<section class="card balance-card' + (partial ? ' balance-partial' : '') + '"><header class="balance-heading"><h2>Баланс дня</h2>' +
+    (summary ? '<span class="balance-score' + (allMet ? ' all-met' : '') + '">' + (allMet ? '✓ ' : '') + h(summary) + '</span>' : '') + '</header>' +
+    hero(d) + (rows ? '<div class="nutrient-lines">' + rows + '</div>' : '') +
+    (raw ? '<dl class="untargeted">' + raw + '</dl>' : '') +
+    ((approximate || partial) ? '<p class="balance-footnote">' + [partial && "День записан не полностью", approximate && "≈ Приблизительные значения"].filter(Boolean).join(" · ") + '</p>' : '') + totalsNote(d) + '</section>';
 }
 function goalSettings(p) {
   const input = (key, label) => '<label>' + h(label) + '<input type="number" step="any" min="0.00001" name="' +
@@ -286,22 +279,27 @@ function chart(data) {
           : i % 7 === 0
             ? data[i].day.slice(8)
             : "";
-      return `<g><title>${shortDate(data[i].day)}: ${v === null ? "нет записи" : fmt(v) + " ккал"}</title><rect x="${xx}" y="${76 - hh}" width="${Math.max(1, step * 0.54)}" height="${hh}" fill="${v === null ? "#bbc7b8" : data[i].day === S.date ? "#355c46" : "#a9c2a2"}" rx="${Math.min(3, hh / 2)}"/><text x="${i * step + step / 2}" y="96" text-anchor="middle" fill="#4a6251" font-size="11">${h(label)}</text></g>`;
+      const g = goal(data[i], "kcal");
+      return `<g class="week-day ${goalTone(g)}"><title>${shortDate(data[i].day)}: ${v === null ? "нет записи" : fmt(v) + " ккал"}${g ? " · " + h(g.note) : ""}</title><rect x="${xx}" y="${76 - hh}" width="${Math.max(1, step * 0.54)}" height="${hh}" rx="${Math.min(3, hh / 2)}"/><text x="${i * step + step / 2}" y="96" text-anchor="middle" fill="#4a6251" font-size="11">${h(label)}</text></g>`;
     })
     .join("");
   return `<svg class="bars" viewBox="0 0 300 102" role="img" aria-label="Энергия по дням; без записи показан прочерк">${bars}</svg>`;
 }
+function goalLegend(d, key) {
+  if (!goal(d, key)) return "";
+  return '<div class="goal-legend" aria-label="Цвета графика"><span class="tone-met">В норме</span>' +
+    '<span class="tone-working">В процессе</span><span class="tone-over">Вне цели</span></div>';
+}
 function weekCard() {
   let n = S.week.filter((x) => agg(x, "kcal") != null).length;
-  return `<section class="card weekcard"><h2>Неделя</h2><p class="miniText">Энергия по дням</p>${chart(S.week)}<small class="miniText">Дней с данными: ${n} из ${S.week.length}</small></section>`;
+  return `<section class="card weekcard"><h2>Неделя</h2><p class="miniText">Энергия по дням</p>${chart(S.week)}${goalLegend(S.d, "kcal")}<small class="miniText">Дней с данными: ${n} из ${S.week.length}</small></section>`;
 }
 function shortcuts() {
   const list = S.foods.slice(0, 4);
   return `<section class="card shortcuts desktopshort"><h2>Часто добавляю</h2>${
     list
       .map((f, i) => {
-        const s = f.servings?.[0],
-          qty = s?.quantity ?? f.base_qty;
+        const qty = initialQuantity(f);
         return `<div class="quick"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><div class="grow"><strong>${h(f.name)}</strong><div class="miniText">${fmt(qty)} ${h(units[f.unit])} · ${foodNumber(f, "kcal", qty / f.base_qty)} ккал</div></div>${btn("pick", ic("plus", 18), "mini", idAttr("id", f.id) + ' aria-label="Выбрать порцию"')}</div>`;
       })
       .join("") || '<p class="miniText">Добавь первое блюдо в каталог.</p>'
@@ -377,7 +375,7 @@ function diary() {
     assume = d.entries.filter((e) => e.status === "assumed").length;
   shell(
     titleDate() +
-      `<div class="deck"><div class="stack">${composer()}${hero(d)}${macros(d)}${assume ? '<p class="miniText">Предположения: ' + assume + ". Не включены в подтверждённые итоги.</p>" : ""}${refNote(d)}<div class="between sectionheading"><h2>Приёмы пищи</h2>${btn("manual", ic("plus", 17) + " Добавить", "quiet")}</div>${meals(d)}</div><aside class="stack">${shortcuts()}${weekCard()}<details class="card"><summary>Как работает ввод</summary><p class="miniText">Твой сервер отправляет введённый текст, правила и релевантные порции в Codex, который использует твою подписку ChatGPT. Приложение само проверяет и сохраняет строки. Новые оценки и исправления сначала показываются тебе.</p></details></aside></div>`,
+      `<div class="deck"><div class="stack">${dailyBalance(d)}${composer()}${assume ? '<p class="miniText">Предположения: ' + assume + ". Не включены в подтверждённые итоги.</p>" : ""}${refNote(d)}<div class="between sectionheading"><h2>Приёмы пищи</h2>${btn("manual", ic("plus", 17) + " Добавить", "quiet")}</div>${meals(d)}</div><aside class="stack">${shortcuts()}${weekCard()}</aside></div>`,
   );
 }
 const requiredCard = ["kcal", "protein", "fat", "carbs", "sat_fat"];
@@ -470,18 +468,25 @@ function archiveNote(d, metric = "kcal") {
 function trendBar(d, max, selected, metric) {
   const t = agg(d, metric), value = t?.value;
   const height = value == null ? 0 : Math.max(2, 88 * value / max);
-  const uncertain = t?.missing || t?.uncertain || d.reference?.completeness === "partial";
-  const tip = shortDate(d.day) + ": " + (value == null ? "нет данных" : nt(d, metric) + " " + unit(metric));
-  return '<button type="button" class="trend-day" data-action="trendday" data-day="' + d.day + '" aria-pressed="' + selected + '" tabindex="' + (selected ? 0 : -1) + '" aria-label="' + h(tip) + '">' +
+  const g = goal(d, metric);
+  const tip = shortDate(d.day) + ": " + (value == null ? "нет данных" : nt(d, metric) + " " + unit(metric)) + (g ? " · " + g.note : "");
+  return '<button type="button" class="trend-day ' + goalTone(g) + '" data-action="trendday" data-day="' + d.day + '" aria-pressed="' + selected + '" tabindex="' + (selected ? 0 : -1) + '" aria-label="' + h(tip) + '">' +
     '<svg viewBox="0 0 24 96" preserveAspectRatio="none" aria-hidden="true">' +
-    (height ? '<rect class="' + (uncertain ? "bar-uncertain" : "bar-value") + '" x="2" width="20" rx="3" height="' + height + '" y="' + (94 - height) + '"/>' : '<path d="M7 92H17" class="bar-absent"/>') +
+    (height ? '<rect class="bar-value" x="2" width="20" rx="3" height="' + height + '" y="' + (94 - height) + '"/>' : '<path d="M7 92H17" class="bar-absent"/>') +
     '</svg><span>' + d.day.slice(8) + '</span></button>';
 }
 function trendDetail(d, metric) {
-  return '<div class="between"><div><p class="eyebrow">Выбранный день</p><h2>' + h(longDate(d.day)) + '</h2></div></div>' +
-    '<p class="trend-reading">' + h(nt(d, metric)) + ' <small>' + unit(metric) + '</small></p>' + goalLine(d,metric) +
-    '<p class="miniText">' + h(labels[metric]) + (d.reference ? "" : " · " + h(quality(d))) + '</p>' + archiveNote(d, metric) +
-    '<dl class="trend-macros">' + Object.keys(labels).filter(k => k !== metric && (agg(d, k)?.value != null)).map(k => '<div><dt>' + labels[k] + '</dt><dd>' + h(nt(d, k)) + ' ' + unit(k) + '</dd></div>').join("") + '</dl>' +
+  const g = goal(d, metric);
+  const other = Object.keys(labels).filter(k => k !== metric && agg(d,k)).map(k => {
+    const point = goal(d,k);
+    return '<div class="' + goalTone(point) + '"><dt>' + labels[k] + '</dt><dd>' + h(nt(d,k)) + ' ' + unit(k) +
+      '</dd>' + (point ? '<small>' + caption(point) + '</small>' : '') + '</div>';
+  }).join("");
+  return '<header><p class="eyebrow">Выбранный день</p><h2>' + h(longDate(d.day)) + '</h2></header>' +
+    '<div class="trend-metric goal-surface ' + goalTone(g) + '"><span>' + h(labels[metric]) + '</span><p class="trend-reading">' +
+    h(nt(d, metric)) + ' <small>' + unit(metric) + '</small></p>' + goalLine(d,metric,g) + '</div>' +
+    (d.reference ? archiveNote(d,metric) : '<p class="miniText">' + h(quality(d)) + '</p>') +
+    '<dl class="trend-macros">' + other + '</dl>' +
     btn("date", d.count ? "Открыть записи за день →" : "Открыть день в дневнике →", "btn", idAttr("day", d.day));
 }
 function updateTrend(date, focus = false) {
@@ -518,7 +523,7 @@ function overview() {
     '<div class="deck"><section class="card trend-card"><div class="between"><h2>По дням</h2><label><span class="sr">Показатель графика</span><select id="trend-metric">' +
     Object.entries(labels).map(([k,label])=>'<option value="'+k+'" '+(metric===k?"selected":"")+'>'+h(label)+'</option>').join("") +
     '</select></label></div><div class="trend-stat"><span class="miniText">Среднее за день</span><strong>'+(mean==null?"—":approx+fmt(mean))+' <small>'+unit(metric)+'</small></strong></div>' +
-    '<div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+
+    '<div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+goalLegend(selected,metric)+
     '<p class="miniText trend-hint">Нажми на столбик, чтобы увидеть день. Прочерк означает, что данных нет.</p><p class="miniText">Дней в среднем: '+usable.length+' из '+periods.length+'. Без пропусков показателя и явно неполных дней; некоторые записи могут быть приблизительными.</p></section>'+
     '<section class="card trend-detail" id="trend-detail" aria-live="polite"></section></div>');
   updateTrend(selected.day);
@@ -627,7 +632,10 @@ function modalOpen(html) {
   box.innerHTML = html;
   if (!modal.open) modal.showModal();
   const focus = box.querySelector("input:not([type=hidden]),textarea,select");
-  if (focus) focus.focus();
+  if (focus) {
+    focus.focus();
+    if (focus.hasAttribute("data-replace-amount")) focus.select();
+  }
 }
 const field = (name, title, value, type = "text", extra = "") =>
   `<label>${title}<input type="${type}" name="${name}" value="${h(value)}" ${extra}></label>`;
@@ -639,6 +647,30 @@ let selected = null,
 function mealField(v = "") {
   return `<label>Приём пищи<input name="meal" list="meals" maxlength="100" value="${h(v === "Без приёма" ? "" : v)}" placeholder="Необязательно"></label><datalist id="meals"><option>Завтрак</option><option>Обед</option><option>Ужин</option><option>Перекус</option></datalist>`;
 }
+// A nutrition basis and a saved serving describe different things. Previous
+// multi-piece portions remain available as shortcuts, never an implicit order.
+const initialQuantity = (f) => (f.unit === "pc" ? 1 : f.base_qty);
+const quantityField = (unitCode, qty) =>
+  field("quantity", "Количество, " + units[unitCode], qty, "text",
+    'inputmode="decimal" dir="ltr" autocomplete="off" data-replace-amount required');
+
+function readQuantity(form) {
+  const input = form.elements.quantity;
+  const raw = input.value.trim().replace(",", ".");
+  const value = Number(raw);
+  if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(raw) || !(value > 0 && value <= 999999)) {
+    input.focus();
+    throw Error("Введи количество больше нуля и не больше 999 999. Можно дробное, например 0,5.");
+  }
+  return value;
+}
+
+function localClock() {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: S.profile.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date());
+}
+
 async function pick(id) {
   let f = await api("/api/food/" + encodeURIComponent(id));
   if (f.archived) { toast("Карточка в архиве."); return; }
@@ -646,7 +678,7 @@ async function pick(id) {
   edit = null;
   const s = f.servings ?? [];
   modalOpen(
-    `<form id="portionForm" class="form"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${field("quantity", "Количество, " + units[f.unit], s[0]?.quantity ?? f.base_qty, "number", 'min="0.001" step="any" required')}<div class="grid">${field("day", "День", S.date, "date", "required")}${field("local_time", "Время · необязательно", "", "time")}</div>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
+    `<form id="portionForm" class="form"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${quantityField(f.unit, initialQuantity(f))}<div class="grid">${field("day", "День", S.date, "date", "required")}${field("local_time", "Время", localClock(), "time")}</div>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
   );
 }
 function editEntry(id) {
@@ -654,7 +686,7 @@ function editEntry(id) {
   if (!edit) return;
   const e = edit;
   modalOpen(
-    `<form id="editForm" class="form"><h2>${h(e.name)}</h2>${field("quantity", "Количество, " + units[e.unit], e.quantity, "number", 'min="0.001" step="any" required')}<div class="grid">${field("day", "День", e.day, "date", "required")}${field("local_time", "Время", e.local_time ?? "", "time")}</div>${mealField(e.meal)}<label><span><input type="checkbox" name="assumed" ${e.status === "assumed" ? "checked" : ""}> Предположение</span></label><label>Заметка<textarea name="note">${h(e.note)}</textarea></label>${formend("Сохранить", btn("removeentry", "Удалить", "danger"))}</form>`,
+    `<form id="editForm" class="form"><h2>${h(e.name)}</h2>${quantityField(e.unit, e.quantity)}<div class="grid">${field("day", "День", e.day, "date", "required")}${field("local_time", "Время", e.local_time ?? "", "time")}</div>${mealField(e.meal)}<label><span><input type="checkbox" name="assumed" ${e.status === "assumed" ? "checked" : ""}> Предположение</span></label><label>Заметка<textarea name="note">${h(e.note)}</textarea></label>${formend("Сохранить", btn("removeentry", "Удалить", "danger"))}</form>`,
   );
 }
 async function manual() {
@@ -751,6 +783,14 @@ async function handleAct(b) {
     modal.close();
     return;
   }
+  if (a === "focusentry") {
+    const field = root.querySelector("#phrase");
+    if (field) {
+      field.focus({preventScroll: true});
+      field.closest("form").scrollIntoView({block: "center"});
+    }
+    return;
+  }
   if (a === "nav") {
     window.scrollTo(0, 0);
     await show(b.dataset.page);
@@ -767,6 +807,7 @@ async function handleAct(b) {
   if (a === "serving") {
     let el = box.querySelector("[name=quantity]");
     el.value = b.dataset.qty;
+    el.setAttribute("data-replace-amount", "");
     return;
   }
   if (a === "labelphoto") {
@@ -930,6 +971,16 @@ async function handleAct(b) {
 }
 root.addEventListener("click", click);
 box.addEventListener("click", click);
+// Android places the caret at the tap position, even before the initial digit.
+// One tap replaces a preset; subsequent taps place the caret normally.
+box.addEventListener("click", e => {
+  const el = e.target;
+  if (el.matches("input[data-replace-amount]")) {
+    el.select();
+    el.removeAttribute("data-replace-amount");
+  }
+});
+box.addEventListener("input", e => e.target.removeAttribute("data-replace-amount"));
 async function click(e) {
   const b = e.target.closest("button[data-action]");
   if (!b) return;
@@ -990,7 +1041,7 @@ async function submitForm(ev) {
         day: get("day"),
         local_time: get("local_time") || null,
         meal: get("meal") || "Без приёма",
-        quantity: Number(get("quantity")),
+        quantity: readQuantity(form),
         status: f.has("assumed") ? "assumed" : "confirmed",
         note: get("note"),
       };

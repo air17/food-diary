@@ -6,6 +6,8 @@ from PIL import Image
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
+from tests.entry_form_journey import check_entry_form
+
 
 def run(origin):
     with sync_playwright() as pw:
@@ -197,6 +199,7 @@ def run(origin):
             print(
                 f"{label}: login, Codex, edit, manual entry, catalog search, history, overview, settings, logout OK"
             )
+        check_entry_form(browser, origin)
         browser.close()
 
 

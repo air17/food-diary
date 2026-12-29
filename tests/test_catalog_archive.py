@@ -68,7 +68,9 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(http.post("/api/entries", json=ENT).json()["added"])
         self.assertEqual(http.get("/api/days/" + DAY).json()["confirmed"]["kcal"]["value"], 200)
         with self.store.open() as c:
-            ctx, _ = context(c, {"text": "Образец Б", "day": DAY, "reply_to": None})
+            ctx, _ = context(
+                c, {"text": "Образец Б", "day": DAY, "created": DAY + "T12:00:00+00:00", "reply_to": None}
+            )
             self.assertNotIn(HIDDEN["id"], [x["id"] for x in ctx["catalog"]])
             self.assertEqual(ctx["days"][DAY]["entries"][0]["food_id"], HIDDEN["id"])
             full = export_pack(c)

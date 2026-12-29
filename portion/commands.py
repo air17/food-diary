@@ -102,7 +102,8 @@ def tokens(s):
 
 def context(c, row):
     profile = read_profile(c)
-    today = datetime.now(ZoneInfo(profile["timezone"])).date()
+    submitted = datetime.fromisoformat(row["created"]).astimezone(ZoneInfo(profile["timezone"]))
+    today = submitted.date()
     selected = date.fromisoformat(row["day"])
     ds = {
         selected.isoformat(),
@@ -212,6 +213,7 @@ def context(c, row):
         "entry_revisions": revs,
         "food_ids": {f["id"]: hashlib.sha256(enc(f).encode()).hexdigest() for f in fs},
         "dates": list(ds),
+        "submitted_local": submitted.isoformat(timespec="minutes"),
     }
 
 
@@ -361,6 +363,17 @@ async def process_one(store, settings, ask=codex.via_socket):
             ctx, refs = context(c, row)
         out = await ask(settings, ctx)
         p = Plan.model_validate(out)
+        # Capture the default at submission, not after queue/review delays. A
+        # backdated meal or an existing entry with unknown time stays unknown.
+        submitted = datetime.fromisoformat(refs["submitted_local"])
+        for action in p.actions:
+            if (
+                action.kind == "add"
+                and action.status == "confirmed"
+                and action.day == submitted.date()
+                and action.local_time is None
+            ):
+                action.local_time = submitted.strftime("%H:%M")
         with store.open(write=True) as c:
             validate_plan(c, p, refs)
             desc = descriptions(c, p)
