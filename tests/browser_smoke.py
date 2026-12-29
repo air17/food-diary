@@ -133,8 +133,29 @@ def run(origin):
             page.locator('#profile [name="fat_max"]').fill("3")
             page.locator('#profile [name="protein_min"]').fill("40")
             page.locator('#profile [name="fiber_min"]').fill("3")
-            page.locator("#profile button[type=submit]").click()
+            # The server receives and saves a real PUT. Pause only the JS caller's
+            # consumption of its response, so navigation and save completion interleave.
+            # Do not toggle network request interception during the diary's parallel GETs.
+            page.evaluate("""() => {
+                const nativeFetch = window.fetch;
+                const gate = new Promise(resolve => { window.releaseProfileSave = resolve; });
+                window.fetch = async (...args) => {
+                    if (args[0] !== '/api/profile' || args[1]?.method !== 'PUT')
+                        return nativeFetch.apply(window, args);
+                    window.fetch = nativeFetch;
+                    const response = await nativeFetch.apply(window, args);
+                    await gate;
+                    return response;
+                };
+            }""")
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/profile") and r.request.method == "PUT"
+            ) as saved:
+                page.locator("#profile button[type=submit]").click()
+            assert saved.value.ok
             nav.get_by_role("button", name="Дневник", exact=True).click()
+            page.evaluate("window.releaseProfileSave()")
+            expect(page.locator("#selectdate")).to_be_visible()
             page.locator("#selectdate").fill(day)
             expect(page.locator('[data-goal="kcal"]')).to_have_class("goal-line goal-met")
             expect(page.locator('[data-goal="fat"]')).to_contain_text("Выше")

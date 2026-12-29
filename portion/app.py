@@ -283,7 +283,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     def profile_save(p: Profile):
         with store.open(write=True) as c:
             c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(dto(p)),))
-        return {"ok": True}
+        return {"ok": True, "profile": profile()}
 
     @app.get("/api/foods", dependencies=private)
     def catalog(

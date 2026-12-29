@@ -530,13 +530,21 @@ function settings() {
     `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
 }
+let pendingProfileWrite = null;
 async function show(page = S.page) {
   const seq = ++S.serial;
   S.page = page;
   clearTimeout(timer);
+  if (pendingProfileWrite) {
+    // Navigation owns the destination. A pending save only updates the shared data.
+    await pendingProfileWrite.catch(() => {}); // The submit handler reports failures.
+    if (seq !== S.serial) return;
+  }
   if (!S.profile) {
-    S.profile = await api("/api/profile");
-    S.date = S.profile.today;
+    const profile = await api("/api/profile");
+    if (seq !== S.serial) return;
+    S.profile = profile;
+    S.date = profile.today;
   }
   if (page === "diary") {
     const [d, w, f, j] = await Promise.all([
@@ -583,8 +591,10 @@ async function show(page = S.page) {
     S.week = r.items;
     overview();
   } else {
-    S.profile = await api("/api/profile");
-    if (seq === S.serial) settings();
+    const profile = await api("/api/profile");
+    if (seq !== S.serial) return;
+    S.profile = profile;
+    settings();
   }
 }
 function historyDate(day) {
@@ -1069,16 +1079,25 @@ async function submitForm(ev) {
         const low = get(k + "_min"), high = get(k + "_max");
         if (low && high && Number(low) > Number(high)) throw Error(labels[k] + ": нижняя граница выше верхней.");
       }
-      await api("/api/profile", "PUT", {
+      if (pendingProfileWrite) return;
+      pendingProfileWrite = api("/api/profile", "PUT", {
         timezone: get("timezone"),
         ...Object.fromEntries(goalFields.map(k => [k, get(k) === "" ? null : Number(get(k))])),
         rules: get("rules")
           .split("\n")
           .map((s) => s.trim())
           .filter(Boolean),
-      });
-      toast("Сохранено");
-      return await show("settings");
+      }).then(({profile}) => { S.profile = profile; });
+      try {
+        await pendingProfileWrite;
+        toast("Сохранено");
+      } catch (error) {
+        if (S.page !== "settings") toast("Не удалось сохранить настройки: " + error.message);
+        throw error;
+      } finally {
+        pendingProfileWrite = null;
+      }
+      return;
     }
   } catch (e) {
     formError(form, e);
