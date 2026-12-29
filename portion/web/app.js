@@ -757,7 +757,7 @@ async function handleAct(b) {
     return show("settings");
   }
   if (a === "logout") {
-    if (!confirm("Выйти и удалить ключ этого браузера? Для повторного входа понадобится новая ссылка или настроенный пароль.")) return;
+    if (!passwordEnabled && !confirm("Удалить ключ этого браузера? Для повторного входа понадобится новая ссылка.")) return;
     await api("/api/logout", "POST");
     Object.assign(S, {
       csrf: "",
@@ -771,7 +771,7 @@ async function handleAct(b) {
       reply: null,
       week: [],
     });
-    login();
+    location.reload();
   }
 }
 root.addEventListener("click", click);

@@ -185,13 +185,13 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
 
     @app.get("/api/session")
     def sess(req: Request):
+        with store.open() as c:
+            enabled = c.execute("SELECT 1 FROM meta WHERE k='pw'").fetchone() is not None
         try:
             value = session(req)
         except HTTPException:
-            with store.open() as c:
-                enabled = c.execute("SELECT 1 FROM meta WHERE k='pw'").fetchone() is not None
             return {"authenticated": False, "password_enabled": enabled}
-        return {"authenticated": True, "csrf": value}
+        return {"authenticated": True, "csrf": value, "password_enabled": enabled}
 
     @app.post("/api/login")
     async def login(data: Login, req: Request):
