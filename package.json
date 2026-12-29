@@ -1,0 +1,1 @@
+{"name":"portion-preview","private":true,"description":"No browser toolchain or external runtime dependencies. dev is an isolated demo only.","scripts":{"dev":"python3 -m tests.ui_fixture --ui-origin http://127.0.0.1:4173"}}

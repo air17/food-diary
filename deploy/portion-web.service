@@ -1,0 +1,27 @@
+[Unit]
+Description=Portion private nutrition diary
+After=network.target
+[Service]
+Type=simple
+User=portion
+Group=portion
+SupplementaryGroups=portion-bridge
+EnvironmentFile=/etc/portion/web.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/portion/current
+ExecStart=/opt/portion/current/.venv/bin/python -m uvicorn portion.app:app --host 127.0.0.1 --port ${PORTION_PORT} --workers 1 --no-access-log --no-server-header --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=4
+StateDirectory=portion
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=multi-user.target

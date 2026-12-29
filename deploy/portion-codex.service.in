@@ -1,0 +1,26 @@
+[Unit]
+Description=Portion single-purpose Codex subscription bridge
+After=network-online.target
+[Service]
+Type=simple
+User=@CODEX_USER@
+Group=portion-bridge
+EnvironmentFile=/etc/portion/codex.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/portion/current
+ExecStart=/opt/portion/current/.venv/bin/python -m portion.codex
+RuntimeDirectory=portion-codex
+RuntimeDirectoryMode=0750
+UMask=0007
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@CODEX_HOME@
+InaccessiblePaths=-/var/lib/portion -/etc/portion/deploy.env -/var/lib/portion-deploy
+ProtectKernelTunables=true
+ProtectControlGroups=true
+[Install]
+WantedBy=multi-user.target

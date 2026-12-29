@@ -1,0 +1,4 @@
+# Add only a NEW authorized subdomain to the existing proxy; never overwrite another service.
+food.example.invalid {
+    reverse_proxy 127.0.0.1:8765
+}

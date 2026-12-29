@@ -1,0 +1,8 @@
+[Unit]
+Description=Poll for green Portion updates
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=1min
+[Install]
+WantedBy=timers.target

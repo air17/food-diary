@@ -1,0 +1,396 @@
+"""Private normal-language commands: deterministic context + validated/idempotent local writes."""
+
+import asyncio
+import hashlib
+import re
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+from pydantic import Field, ValidationError
+from typing import Literal
+
+from . import codex
+from .db import (
+    Conflict,
+    Missing,
+    add_entry,
+    day,
+    dec,
+    dto,
+    edit_entry,
+    enc,
+    food_save,
+    foods,
+    getentry,
+    getfood,
+    key_new,
+    now,
+    read_profile,
+    remove_entry,
+)
+from .models import Entry, EntryEdit, Food, Key, Model, Nutrition, Qty, Short, State, Unit
+
+
+class SuggestedFood(Model):
+    name: Short
+    unit: Unit
+    base_qty: Qty
+    nutrients: Nutrition
+
+
+class Action(Model):
+    kind: Literal["add", "update", "remove"]
+    entry_id: Key | None = None
+    food_id: Key | None = None
+    new_food: SuggestedFood | None = None
+    day: date
+    local_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    quantity: Qty | None = None
+    meal: str = Field(default="Без приёма", max_length=100)
+    status: State = "confirmed"
+    note: str = Field(default="", max_length=1000)
+
+
+class Plan(Model):
+    mode: Literal["record", "answer", "clarify"]
+    message: str = Field(max_length=1800)
+    actions: list[Action] = Field(max_length=20)
+
+
+def safe_job(c, id):
+    row = c.execute("SELECT * FROM jobs WHERE id=?", (id,)).fetchone()
+    if not row:
+        raise Missing("Запрос не найден")
+    return {
+        "id": id,
+        "day": row["day"],
+        "state": row["state"],
+        "message": (dec(row["plan"]).get("message") if row["plan"] else ""),
+        "actions": (dec(row["result"]) if row["result"] else []),
+        "error": row["error"],
+        "created": row["created"],
+        "text": row["text"],
+    }
+
+
+def submit(c, cmd):
+    row = c.execute("SELECT id,text,day,reply_to FROM jobs WHERE req_key=?", (cmd.key,)).fetchone()
+    if row:
+        if row["text"] != cmd.text or row["day"] != cmd.day.isoformat() or row["reply_to"] != cmd.reply_to:
+            raise Conflict("Идентификатор уже использован для другого запроса")
+        return safe_job(c, row["id"])
+    if c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','working')").fetchone()[0] >= 4:
+        raise Conflict("Уже есть запросы в очереди. Подожди немного.")
+    since = (datetime.fromisoformat(now()) - timedelta(hours=1)).isoformat(timespec="seconds")
+    if c.execute("SELECT COUNT(*) FROM jobs WHERE created>=?", (since,)).fetchone()[0] >= 60:
+        raise Conflict("Достигнут лимит запросов на час. Ручной ввод доступен.")
+    if cmd.reply_to:
+        parent = c.execute("SELECT state FROM jobs WHERE id=?", (cmd.reply_to,)).fetchone()
+        if not parent or parent["state"] != "clarify":
+            raise Conflict("Запрос уже не ожидает уточнения")
+    id = key_new("cmd-")
+    t = now()
+    c.execute(
+        "INSERT INTO jobs(id,req_key,day,text,reply_to,state,created,updated) VALUES(?,?,?,?,?,?,?,?)",
+        (id, cmd.key, cmd.day.isoformat(), cmd.text, cmd.reply_to, "queued", t, t),
+    )
+    return safe_job(c, id)
+
+
+def tokens(s):
+    return {x[:5] for x in re.findall(r"[\w]+", s.casefold()) if len(x) > 1}
+
+
+def context(c, row):
+    profile = read_profile(c)
+    today = datetime.now(ZoneInfo(profile["timezone"])).date()
+    selected = date.fromisoformat(row["day"])
+    ds = {
+        selected.isoformat(),
+        (selected - timedelta(days=1)).isoformat(),
+        today.isoformat(),
+        (today - timedelta(days=1)).isoformat(),
+        (today - timedelta(days=2)).isoformat(),
+    }
+    for txt in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", row["text"])[:6]:
+        try:
+            ds.add(date.fromisoformat(txt).isoformat())
+        except ValueError:
+            pass
+    months = (
+        "январ",
+        "феврал",
+        "март",
+        "апрел",
+        "мая",
+        "июн",
+        "июл",
+        "август",
+        "сентябр",
+        "октябр",
+        "ноябр",
+        "декабр",
+    )
+    for dd, mm, year in re.findall(r"(?<!\d)([0-3]?\d)[.]([01]?\d)(?:[.](\d{4}))?(?!\d)", row["text"])[:6]:
+        try:
+            ds.add(date(int(year or selected.year), int(mm), int(dd)).isoformat())
+        except ValueError:
+            pass
+    for dd, word, year in re.findall(
+        r"(?<!\d)([0-3]?\d)\s+([а-яё]+)(?:\s+(\d{4}))?", row["text"].casefold()
+    )[:12]:
+        num = next((i + 1 for i, m in enumerate(months) if word.startswith(m)), None)
+        if num:
+            try:
+                ds.add(date(int(year or selected.year), num, int(dd)).isoformat())
+            except ValueError:
+                pass
+    diary = {}
+    revs = {}
+    for dd in sorted(ds):
+        result = day(c, dd)
+        items = result.pop("entries")[-70:]
+        diary[dd] = {
+            **result,
+            "entries": [
+                {
+                    k: e[k]
+                    for k in (
+                        "external_id",
+                        "name",
+                        "food_id",
+                        "quantity",
+                        "unit",
+                        "meal",
+                        "status",
+                        "revision",
+                        "local_time",
+                    )
+                    if k in e
+                }
+                for e in items
+            ],
+        }
+        revs.update({e["external_id"]: e["revision"] for e in items})
+    words = tokens(row["text"])
+    used = {
+        x[0]: x[1] for x in c.execute("SELECT food,COUNT(*) FROM entries WHERE removed=0 GROUP BY food")
+    }
+    fs = sorted(
+        foods(c),
+        key=lambda f: (
+            -len(words & tokens(" ".join([f["name"], *f["aliases"]]))),
+            -used.get(f["id"], 0),
+            f["id"],
+        ),
+    )[:60]
+    # Source labels and notes aren't needed to parse a serving and may contain private links.
+    catalogue = [{k: v for k, v in f.items() if k not in ("source",)} for f in fs]
+    ctx = {
+        "request": row["text"],
+        "selected_day": row["day"],
+        "today": today.isoformat(),
+        "profile": profile,
+        "catalog": catalogue,
+        "days": diary,
+    }
+    if row["reply_to"]:
+        old = c.execute("SELECT text,plan FROM jobs WHERE id=?", (row["reply_to"],)).fetchone()
+        if old:
+            ctx["clarification"] = {
+                "original_request": old["text"],
+                "question": dec(old["plan"])["message"],
+            }
+    ctx["last_week"] = [
+        {
+            key: v
+            for key, v in day(c, (selected - timedelta(days=i)).isoformat(), False).items()
+            if key not in ("entries", "assumed")
+        }
+        for i in reversed(range(7))
+    ]
+    return ctx, {
+        "entry_revisions": revs,
+        "food_ids": {f["id"]: hashlib.sha256(enc(f).encode()).hexdigest() for f in fs},
+        "dates": list(ds),
+    }
+
+
+def validate_plan(c, p, cr):
+    if (p.mode == "record") != bool(p.actions):
+        raise ValueError("Несогласованный план")
+    seen = set()
+    for a in p.actions:
+        if a.day.isoformat() not in cr["dates"]:
+            raise ValueError("Модель выбрала день вне контекста")
+        if a.kind == "add":
+            if a.entry_id or a.quantity is None or bool(a.new_food) == bool(a.food_id):
+                raise ValueError("Нет однозначной порции")
+            if a.new_food and a.new_food.nutrients.kcal is None:
+                raise ValueError("У нового блюда нет калорийности")
+        else:
+            if (
+                not a.entry_id
+                or a.entry_id in seen
+                or a.entry_id not in cr["entry_revisions"]
+                or a.new_food
+            ):
+                raise ValueError("Нет однозначной исходной записи")
+            seen.add(a.entry_id)
+            e = getentry(c, a.entry_id)
+            if e["revision"] != cr["entry_revisions"][a.entry_id]:
+                raise Conflict("Запись изменилась во время разбора")
+            if a.food_id and a.food_id != e["food_id"]:
+                raise ValueError("Подмена продукта требует отдельной записи")
+            if a.kind == "update" and a.quantity is None:
+                raise ValueError("Не указано количество")
+        if a.food_id and (
+            a.food_id not in cr["food_ids"]
+            or hashlib.sha256(enc(getfood(c, a.food_id)).encode()).hexdigest() != cr["food_ids"][a.food_id]
+        ):
+            raise Conflict("Каталог изменился во время разбора")
+    return p
+
+
+def descriptions(c, p):
+    out = []
+    for a in p.actions:
+        if a.new_food:
+            n, u = a.new_food.name, a.new_food.unit
+        elif a.entry_id:
+            e = getentry(c, a.entry_id)
+            n, u = e["name"], e["unit"]
+        else:
+            f = getfood(c, a.food_id)
+            n, u = f["name"], f["unit"]
+        out.append(
+            {
+                "kind": a.kind,
+                "name": n,
+                "quantity": a.quantity,
+                "unit": u,
+                "day": a.day.isoformat(),
+                "estimated_new": a.new_food is not None,
+            }
+        )
+    return out
+
+
+def commit(c, jid):
+    j = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+    if not j:
+        raise Missing("Запрос не найден")
+    if j["state"] == "applied":
+        return safe_job(c, jid)
+    if j["state"] != "review":
+        raise Conflict("Запрос не ожидает применения")
+    p = Plan.model_validate(dec(j["plan"]))
+    cr = dec(j["ctx"])
+    validate_plan(c, p, cr)
+    hist = dec(j["result"])
+    for idx, a in enumerate(p.actions):
+        eid = a.entry_id or f"{jid}:{idx}"
+        if a.kind == "remove":
+            remove_entry(c, eid, cr["entry_revisions"][eid], jid)
+        elif a.kind == "update":
+            e = getentry(c, eid)
+            edit_entry(
+                c,
+                eid,
+                EntryEdit(
+                    revision=cr["entry_revisions"][eid],
+                    quantity=a.quantity,
+                    day=a.day,
+                    local_time=a.local_time or e.get("local_time"),
+                    meal=a.meal,
+                    status=a.status,
+                    note=a.note or e.get("note", ""),
+                ),
+                jid,
+            )
+        else:
+            fid = a.food_id
+            if a.new_food:
+                f = a.new_food
+                fid = f"food-{jid}:{idx}"
+                food_save(
+                    c,
+                    Food(
+                        id=fid,
+                        name=f.name,
+                        unit=f.unit,
+                        base_qty=f.base_qty,
+                        nutrients=f.nutrients,
+                        estimated=[k for k, v in dto(f.nutrients).items() if v is not None],
+                        source="Оценка Codex, подтверждённая владельцем",
+                    ),
+                )
+            add_entry(
+                c,
+                Entry(
+                    external_id=eid,
+                    food_id=fid,
+                    day=a.day,
+                    quantity=a.quantity,
+                    local_time=a.local_time,
+                    meal=a.meal,
+                    status=a.status,
+                    note=a.note,
+                    source="Ввод через Codex",
+                ),
+                jid,
+            )
+        hist[idx]["entry_id"] = eid
+    c.execute("UPDATE jobs SET state='applied',result=?,updated=? WHERE id=?", (enc(hist), now(), jid))
+    return safe_job(c, jid)
+
+
+async def process_one(store, settings, ask=codex.via_socket):
+    with store.open(write=True) as c:
+        row = c.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,rowid LIMIT 1").fetchone()
+        if row is None:
+            return False
+        jid = row["id"]
+        c.execute("UPDATE jobs SET state='working',updated=? WHERE id=?", (now(), jid))
+    try:
+        with store.open() as c:
+            ctx, refs = context(c, row)
+        out = await ask(settings, ctx)
+        p = Plan.model_validate(out)
+        with store.open(write=True) as c:
+            validate_plan(c, p, refs)
+            desc = descriptions(c, p)
+            state = {"record": "review", "clarify": "clarify", "answer": "answer"}[p.mode]
+            c.execute(
+                "UPDATE jobs SET state=?,plan=?,ctx=?,result=?,updated=? WHERE id=?",
+                (state, enc(dto(p)), enc(refs), enc(desc), now(), jid),
+            )
+            # All corrections, estimates, ambiguous dates, and destructive operations need a preview.
+            if p.actions and all(
+                a.kind == "add"
+                and a.food_id
+                and a.day.isoformat() == row["day"]
+                and a.status == "confirmed"
+                for a in p.actions
+            ):
+                commit(c, jid)
+    except (codex.ModelError, Conflict, Missing, ValueError, ValidationError) as exc:
+        msg = (
+            str(exc)
+            if isinstance(exc, (codex.ModelError, Conflict, Missing))
+            else "Не удалось безопасно разобрать запись. Уточни блюдо и порцию."
+        )
+        with store.open(write=True) as c:
+            c.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE id=?", (msg, now(), jid))
+    except Exception:
+        with store.open(write=True) as c:
+            c.execute(
+                "UPDATE jobs SET state='failed',error=?,updated=? WHERE id=?",
+                ("Обработка прервана. Дневник не изменён.", now(), jid),
+            )
+    return True
+
+
+async def loop(store, settings, ask):
+    while True:
+        if settings.maintenance.exists() or not await process_one(store, settings, ask):
+            await asyncio.sleep(0.35)

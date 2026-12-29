@@ -1,0 +1,15 @@
+[Unit]
+Description=Consistent backup of Portion SQLite
+[Service]
+Type=oneshot
+User=portion
+Group=portion
+WorkingDirectory=/opt/portion/current
+EnvironmentFile=/etc/portion/web.env
+ExecStart=/opt/portion/current/.venv/bin/python -m portion.backup
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/portion

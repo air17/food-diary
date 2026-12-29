@@ -1,0 +1,6 @@
+[Unit]
+Description=Activate staged Portion release with backup and health check
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/portion/activate-release.sh
+TimeoutStartSec=3min

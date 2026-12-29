@@ -1,0 +1,108 @@
+"""Demo-only process for isolated browser tests. Never point it at a real diary."""
+
+import argparse
+import os
+import tempfile
+from pathlib import Path
+import uvicorn
+
+from portion.app import make_app
+from portion.db import Store, import_pack
+from portion.models import Transfer
+from portion.security import password_set
+from portion.settings import Settings
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default=os.getenv("HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "8766")))
+    parser.add_argument("--ui-origin", default=None)
+    args, _ = parser.parse_known_args()
+    with tempfile.TemporaryDirectory(prefix="portion-ui-demo-") as tmp:
+        store = Store(tmp)
+        store.init()
+        with store.open(write=True) as db:
+            password_set(db, "demo-browser-test-only")
+        base = {
+            "id": "demo-oats",
+            "name": "Овсяные хлопья",
+            "unit": "g",
+            "base_qty": 100,
+            "nutrients": {"kcal": 300, "protein": 10, "fat": 5, "carbs": 50, "sat_fat": 1, "fiber": 4},
+            "estimated": ["fiber"],
+            "servings": [{"name": "Миска", "quantity": 50}],
+            "source": "Синтетический пример",
+        }
+        import_pack(
+            store,
+            Transfer.model_validate(
+                {
+                    "version": 1,
+                    "foods": [base],
+                    "profile": {
+                        "timezone": "UTC",
+                        "kcal_goal": 2100,
+                        "protein_min": 90,
+                        "protein_max": 105,
+                        "rules": [],
+                    },
+                }
+            ),
+            True,
+        )
+
+        async def mock(cfg, ctx):
+            if "сколько" in ctx["request"].lower():
+                return {
+                    "mode": "answer",
+                    "message": "Демонстрационный ответ о зарегистированных приёмах пищи.",
+                    "actions": [],
+                }
+            return {
+                "mode": "record",
+                "message": "Одна порция",
+                "actions": [
+                    {
+                        "kind": "add",
+                        "food_id": "demo-oats",
+                        "day": ctx["selected_day"],
+                        "quantity": 50,
+                        "meal": "Завтрак",
+                        "local_time": "08:45",
+                        "status": "confirmed",
+                        "note": "",
+                    }
+                ],
+            }
+
+        origin = args.ui_origin or f"http://127.0.0.1:{args.port}"
+        app = make_app(Settings(Path(tmp), origin, Path(tmp) / "never.sock"), ask=mock)
+        # A QA-only narrow same-origin viewport; this fixture never ships in the Ubuntu runtime.
+        from fastapi.responses import HTMLResponse
+
+        @app.get("/test-device-phone")
+        def phone():
+            return HTMLResponse(
+                '<!doctype html><meta charset=utf-8><title>Порция · тест 390 px</title><style>body{margin:0;background:#e4e9e3;display:grid;place-items:start center}iframe{display:block;width:390px;max-width:100%;height:844px;border:0}</style><iframe src="/" title="Дневник на 390 пикселей"></iframe>'
+            )
+
+        @app.middleware("http")
+        async def fixture_device(req, call_next):
+            r = await call_next(req)
+            if req.url.path == "/":
+                r.headers["X-Frame-Options"] = "SAMEORIGIN"
+                r.headers["Content-Security-Policy"] = r.headers["Content-Security-Policy"].replace(
+                    "frame-ancestors 'none'", "frame-ancestors 'self'"
+                )
+            elif req.url.path == "/test-device-phone":
+                r.headers["Content-Security-Policy"] = (
+                    "default-src 'self'; style-src 'unsafe-inline'; frame-src 'self'"
+                )
+            return r
+
+        uvicorn.run(app, host=args.host, port=args.port, access_log=False, log_level="error")
+
+
+if __name__ == "__main__":
+    main()
