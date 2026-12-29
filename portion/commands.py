@@ -9,6 +9,7 @@ from pydantic import Field, ValidationError
 from typing import Literal
 
 from . import codex
+from .daytime import actual_date, diary_date, local_day
 from .db import (
     Conflict,
     Missing,
@@ -27,7 +28,7 @@ from .db import (
     read_profile,
     remove_entry,
 )
-from .models import Entry, EntryEdit, Food, Key, Model, Nutrition, Qty, Short, State, Unit
+from .models import Entry, EntryEdit, Food, Key, Model, Nutrition, Qty, Short, State, Unit, tracked_view
 
 
 class SuggestedFood(Model):
@@ -38,6 +39,7 @@ class SuggestedFood(Model):
 
 
 class Action(Model):
+    calendar_day: date | None = None
     kind: Literal["add", "update", "remove"]
     entry_id: Key | None = None
     food_id: Key | None = None
@@ -72,7 +74,7 @@ def safe_job(c, id):
     }
 
 
-def submit(c, cmd):
+def submit(c, cmd, timezone=None):
     row = c.execute("SELECT id,text,day,reply_to FROM jobs WHERE req_key=?", (cmd.key,)).fetchone()
     if row:
         if row["text"] != cmd.text or row["day"] != cmd.day.isoformat() or row["reply_to"] != cmd.reply_to:
@@ -90,8 +92,23 @@ def submit(c, cmd):
     id = key_new("cmd-")
     t = now()
     c.execute(
-        "INSERT INTO jobs(id,req_key,day,text,reply_to,state,created,updated) VALUES(?,?,?,?,?,?,?,?)",
-        (id, cmd.key, cmd.day.isoformat(), cmd.text, cmd.reply_to, "queued", t, t),
+        "INSERT INTO jobs(id,req_key,day,text,reply_to,state,created,updated,ctx) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            id,
+            cmd.key,
+            cmd.day.isoformat(),
+            cmd.text,
+            cmd.reply_to,
+            "queued",
+            t,
+            t,
+            enc(
+                {
+                    "zone": timezone or read_profile(c)["timezone"],
+                    "instant": cmd.submitted_at.isoformat() if cmd.submitted_at else t,
+                }
+            ),
+        ),
     )
     return safe_job(c, id)
 
@@ -102,8 +119,11 @@ def tokens(s):
 
 def context(c, row):
     profile = read_profile(c)
-    submitted = datetime.fromisoformat(row["created"]).astimezone(ZoneInfo(profile["timezone"]))
-    today = submitted.date()
+    frozen = dec(row["ctx"]) if "ctx" in row.keys() and row["ctx"] else {}
+    zone = frozen.get("zone", profile["timezone"])
+    profile["timezone"] = zone
+    submitted = datetime.fromisoformat(frozen.get("instant", row["created"])).astimezone(ZoneInfo(zone))
+    today = local_day(submitted)
     selected = date.fromisoformat(row["day"])
     ds = {
         selected.isoformat(),
@@ -145,6 +165,11 @@ def context(c, row):
                 ds.add(date(int(year or selected.year), num, int(dd)).isoformat())
             except ValueError:
                 pass
+    # Explicit civil dates at 00:00–02:59 can refer to the preceding diary page.
+    calendar_dates = set(ds) | {submitted.date().isoformat(), (selected + timedelta(days=1)).isoformat()}
+    ds.update(
+        (date.fromisoformat(x) - timedelta(days=1)).isoformat() for x in calendar_dates if x > "0001-01-01"
+    )
     diary = {}
     revs = {}
     for dd in sorted(ds):
@@ -190,6 +215,8 @@ def context(c, row):
         "request": row["text"],
         "selected_day": row["day"],
         "today": today.isoformat(),
+        "calendar_today": submitted.date().isoformat(),
+        "local_clock": submitted.strftime("%H:%M"),
         "profile": profile,
         "catalog": catalogue,
         "days": diary,
@@ -209,11 +236,13 @@ def context(c, row):
         }
         for i in reversed(range(7))
     ]
-    return ctx, {
+    return tracked_view(ctx), {
         "entry_revisions": revs,
         "food_ids": {f["id"]: hashlib.sha256(enc(f).encode()).hexdigest() for f in fs},
         "dates": list(ds),
         "submitted_local": submitted.isoformat(timespec="minutes"),
+        "submitted_timezone": zone,
+        "calendar_dates": sorted(calendar_dates),
     }
 
 
@@ -222,6 +251,8 @@ def validate_plan(c, p, cr):
         raise ValueError("Несогласованный план")
     seen = set()
     for a in p.actions:
+        if a.calendar_day and a.calendar_day.isoformat() not in cr.get("calendar_dates", ()):
+            raise ValueError("Модель выбрала календарную дату вне контекста")
         if a.day.isoformat() not in cr["dates"]:
             raise ValueError("Модель выбрала день вне контекста")
         if a.kind == "add":
@@ -305,6 +336,7 @@ def commit(c, jid):
                 eid,
                 EntryEdit(
                     revision=cr["entry_revisions"][eid],
+                    **({"calendar_day": a.calendar_day} if a.calendar_day else {}),
                     quantity=a.quantity,
                     day=a.day,
                     local_time=a.local_time or e.get("local_time"),
@@ -331,12 +363,19 @@ def commit(c, jid):
                         source="Оценка Codex, подтверждённая владельцем",
                     ),
                 )
+            civil = actual_date(a.day, a.local_time) if a.local_time else a.calendar_day
+            stamp = datetime.fromisoformat(cr["submitted_local"]) if cr.get("submitted_timezone") else None
+            if not (stamp and stamp.date() == civil and stamp.strftime("%H:%M") == a.local_time):
+                stamp = None
             add_entry(
                 c,
                 Entry(
                     external_id=eid,
                     food_id=fid,
                     day=a.day,
+                    timezone=cr.get("submitted_timezone"),
+                    calendar_day=civil if cr.get("submitted_timezone") else None,
+                    occurred_at=stamp,
                     quantity=a.quantity,
                     local_time=a.local_time,
                     meal=a.meal,
@@ -362,15 +401,28 @@ async def process_one(store, settings, ask=codex.via_socket):
         with store.open() as c:
             ctx, refs = context(c, row)
         out = await ask(settings, ctx)
-        p = Plan.model_validate(out)
+        p = Plan.model_validate(tracked_view(out))
         # Capture the default at submission, not after queue/review delays. A
         # backdated meal or an existing entry with unknown time stays unknown.
         submitted = datetime.fromisoformat(refs["submitted_local"])
+        earlier_clocks = {
+            entry["external_id"]: entry.get("local_time")
+            for sample in ctx["days"].values()
+            for entry in sample["entries"]
+        }
         for action in p.actions:
+            if action.calendar_day:
+                # A date-only move retains the entry's original wall time. Use that time
+                # to place 00:00–02:59 on the correct diary page, even after travel.
+                clock = action.local_time or (
+                    earlier_clocks.get(action.entry_id) if action.kind == "update" else None
+                )
+                action.day = diary_date(action.calendar_day, clock)
             if (
                 action.kind == "add"
                 and action.status == "confirmed"
-                and action.day == submitted.date()
+                and action.day == local_day(submitted)
+                and (action.calendar_day is None or action.calendar_day == submitted.date())
                 and action.local_time is None
             ):
                 action.local_time = submitted.strftime("%H:%M")

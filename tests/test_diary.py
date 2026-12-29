@@ -174,25 +174,27 @@ class DiaryTest(unittest.TestCase):
 
     def test_codex_defaults_only_new_same_day_entries_to_local_submission_time(self):
         self.http.put("/api/profile", json={"timezone": "Europe/Madrid"}).raise_for_status()
-        # The local date crosses midnight, and the worker runs at a different time.
+        # In Madrid it is 00:17 on Jan 2, still Jan 1 of the diary.
+        d = "2030-01-01"
         with patch("portion.commands.now", return_value="2030-01-01T23:17:09+00:00"):
-            j = self.create_job(key="time-default")
+            j = self.create_job(key="time-default", day=d)
 
         def model(ctx):
-            self.assertEqual(ctx["today"], DT)
-            return plan()
+            self.assertEqual((ctx["today"], ctx["calendar_today"]), (d, DT))
+            return plan(day=d)
 
         self.assertEqual(self.run_job(j["id"], model)["state"], "applied")
-        entry = self.get()["entries"][0]
-        self.assertEqual((entry["local_time"], entry["timezone"]), ("00:17", "Europe/Madrid"))
+        entry = self.http.get("/api/days/" + d).json()["entries"][0]
+        self.assertEqual(
+            (entry["local_time"], entry["timezone"], entry["calendar_day"]), ("00:17", "Europe/Madrid", DT)
+        )
         with patch("portion.commands.now", return_value="2030-01-01T23:18:00+00:00"):
-            explicit = self.create_job(key="time-explicit")
-            past = self.create_job(key="time-previous")
-        self.assertEqual(self.run_job(explicit["id"], plan(local_time="08:05"))["state"], "applied")
-        self.assertCountEqual([e["local_time"] for e in self.get()["entries"]], ["00:17", "08:05"])
-        self.assertEqual(self.run_job(past["id"], plan(day="2030-01-01"))["state"], "review")
+            explicit = self.create_job(key="time-explicit", day=d)
+            past = self.create_job(key="time-previous", day=d)
+        self.assertEqual(self.run_job(explicit["id"], plan(day=d, local_time="08:05"))["state"], "applied")
+        self.assertEqual(self.run_job(past["id"], plan(day="2029-12-31"))["state"], "review")
         self.http.post("/api/commands/" + past["id"] + "/apply").raise_for_status()
-        older = self.http.get("/api/days/2030-01-01").json()["entries"][0]
+        older = self.http.get("/api/days/2029-12-31").json()["entries"][0]
         self.assertIsNone(older["local_time"])
 
     def test_auto_apply_dedupe_and_undo(self):

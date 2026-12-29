@@ -16,7 +16,8 @@ from pydantic import Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
-from . import codex, labels
+from . import codex, fiber_routes, labels
+from .daytime import bridge_dates, checked_zone, local_day
 from .pwa import pwa_routes
 from .commands import commit, loop, safe_job, submit
 from .db import (
@@ -46,6 +47,7 @@ from .db import (
 )
 from .models import (
     CORE_NUTRIENTS,
+    ARCHIVE_ONLY,
     Command,
     Entry,
     EntryEdit,
@@ -55,7 +57,7 @@ from .models import (
     Profile,
     Recipe,
     Nutrition,
-    NAMES,
+    TRACKED,
 )
 from .db import ratio, scalar
 from .security import COOKIE, DEVICE_TTL, SESSION_TTL, RateLimit, password_ok, session_new
@@ -268,20 +270,36 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         res.delete_cookie(cookie, path="/", secure=cfg.origin.startswith("https:"))
         return res
 
+    def current_zone(req: Request, profile):
+        # Per-request, never a global setting write: concurrent devices do not
+        # race, and travel cannot change a prior entry (or a queued command).
+        name = req.headers.get("x-device-timezone", profile["timezone"])
+        try:
+            return checked_zone(name)
+        except ValueError as err:
+            raise HTTPException(422, "Неизвестный часовой пояс устройства") from err
+
+    def fiber_today(req, c):
+        return local_day(datetime.now(ZoneInfo(current_zone(req, read_profile(c))))).isoformat()
+
+    fiber_routes.register(app, store, private, fiber_today)
+
     @app.get("/api/profile", dependencies=private)
-    def profile():
+    def profile(req: Request):
         with store.open() as c:
             p = read_profile(c)
+            p["timezone"] = current_zone(req, p)
             token = c.execute("SELECT 1 FROM meta WHERE k='bridge'").fetchone()
         return {
             **p,
-            "today": datetime.now(ZoneInfo(p["timezone"])).date().isoformat(),
+            "today": local_day(datetime.now(ZoneInfo(p["timezone"]))).isoformat(),
             "bridge_enabled": bool(token),
         }
 
     @app.put("/api/profile", dependencies=private)
-    def profile_save(p: Profile):
+    def profile_save(p: Profile, req: Request):
         with store.open(write=True) as c:
+            current_zone(req, read_profile(c))  # Validate the request before committing edits.
             # An older tab doesn't send fields introduced by a newer release.
             # Merge only explicitly submitted preferences; null still clears a goal.
             try:
@@ -289,7 +307,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             except ValidationError:
                 raise HTTPException(422, "Проверь границы дневных ориентиров.") from None
             c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(dto(merged)),))
-        return {"ok": True, "profile": profile()}
+        return {"ok": True, "profile": profile(req)}
 
     @app.get("/api/foods", dependencies=private)
     def catalog(
@@ -360,7 +378,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 est.update(f["estimated"])
             total = {
                 k: (scalar(sum(v[k] for v in vals)) if all(v[k] is not None for v in vals) else None)
-                for k in NAMES
+                for k in TRACKED
             }
             out = Food(
                 id=data.id,
@@ -368,7 +386,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 unit=data.unit,
                 base_qty=data.base_qty,
                 nutrients=Nutrition(**total),
-                estimated=sorted(est),
+                estimated=sorted(est.intersection(TRACKED)),
                 recipe=data.recipe,
                 source="Рассчитано из ингредиентов; значения за весь готовый выход",
             )
@@ -395,7 +413,15 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             if old.get("archived") and not data.food.archived:
                 if any(getattr(data.food.nutrients, k) is None for k in CORE_NUTRIENTS):
                     raise Conflict("Для возврата заполни ккал, белки, жиры, углеводы и насыщенные жиры.")
-            c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(food_doc(data.food)), fid))
+            # New editors omit retired measurements. Never erase archived values
+            # or provenance just because the corresponding fields are not shown.
+            stored = food_doc(data.food)
+            for k in ARCHIVE_ONLY:
+                if k not in data.food.nutrients.model_fields_set:
+                    stored["nutrients"][k] = old["nutrients"].get(k)
+                    if k in old.get("estimated", []) and k not in stored["estimated"]:
+                        stored["estimated"].append(k)
+            c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(stored), fid))
         return {"id": fid}
 
     @app.get("/api/days/{dt}", dependencies=private)
@@ -410,7 +436,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             ds = [
                 r[0]
                 for r in c.execute(
-                    "SELECT day FROM (SELECT day FROM entries WHERE removed=0 UNION SELECT day FROM summaries) WHERE day<? ORDER BY day DESC LIMIT ?",
+                    "SELECT day FROM (SELECT day FROM entries WHERE removed=0 UNION SELECT day FROM summaries UNION SELECT day FROM fiber_settings WHERE kind='day' AND grams>0) WHERE day<? ORDER BY day DESC LIMIT ?",
                     (key, limit + 1),
                 )
             ]
@@ -445,8 +471,10 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             return {"items": series(c, end.isoformat(), days)}
 
     @app.post("/api/entries", dependencies=private)
-    def create_entry(e: Entry):
+    def create_entry(e: Entry, req: Request):
         with store.open(write=True) as c:
+            if "x-device-timezone" in req.headers and not e.timezone:
+                e = e.model_copy(update={"timezone": current_zone(req, read_profile(c))})
             if not c.execute("SELECT 1 FROM entries WHERE id=?", (e.external_id,)).fetchone():
                 active_food(c, e.food_id)
             new = add_entry(c, e)
@@ -465,9 +493,9 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         return {"removed": True}
 
     @app.post("/api/commands", dependencies=private)
-    def command(cmd: Command):
+    def command(cmd: Command, req: Request):
         with store.open(write=True) as c:
-            return submit(c, cmd)
+            return submit(c, cmd, current_zone(req, read_profile(c)))
 
     @app.get("/api/commands", dependencies=private)
     def cmds(limit: int = Query(12, ge=1, le=60)):
@@ -585,9 +613,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 if not e["removed"] and e["status"] == "confirmed":
                     ch.update(
                         state="upsert",
-                        day=e["day"],
-                        local_time=e.get("local_time"),
-                        timezone=e.get("timezone") or tz,
+                        **bridge_dates(e, tz),
                         name=e["name"],
                         meal=e["meal"],
                         nutrients=e["nutrients"],

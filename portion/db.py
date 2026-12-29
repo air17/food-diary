@@ -12,8 +12,20 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import fiber
 from .totals import backfill_bases, effective, write_summary_base
-from .models import CORE_NUTRIENTS, NAMES, Entry, Food, Profile, Transfer
+from .daytime import actual_date, verify_occurrence
+from .models import (
+    ARCHIVE_ONLY,
+    CORE_NUTRIENTS,
+    NAMES,
+    TRACKED,
+    Entry,
+    Food,
+    Profile,
+    Transfer,
+    tracked_view,
+)
 
 
 def now():
@@ -89,7 +101,7 @@ class Store:
             if ver > 1:
                 raise RuntimeError("Database is newer than this app. Restore compatible release.")
             c.execute("PRAGMA journal_mode=WAL")
-            c.executescript(SCHEMA)
+            c.executescript(SCHEMA + fiber.SCHEMA)
             c.execute("BEGIN IMMEDIATE")
             backfill_bases(c)
             c.execute("INSERT OR IGNORE INTO meta VALUES('profile',?)", (enc(dto(Profile())),))
@@ -161,7 +173,7 @@ def food_needs_review(f):
     return bool(
         f.get("archived")
         or any(f["nutrients"].get(k) is None for k in CORE_NUTRIENTS)
-        or any(f["nutrients"].get(k) is not None for k in f.get("estimated", []))
+        or any(f["nutrients"].get(k) is not None for k in f.get("estimated", []) if k in TRACKED)
     )
 
 
@@ -194,8 +206,9 @@ def render_entry(e, f, timezone):
     payload["timezone"] = e.timezone or timezone
     try:
         ZoneInfo(payload["timezone"])
-    except (ValueError, ZoneInfoNotFoundError) as err:
-        raise Conflict("Некорректный часовой пояс записи") from err
+        verify_occurrence(e.day, e.calendar_day, e.local_time, payload["timezone"], e.occurred_at)
+    except (ValueError, OverflowError, ZoneInfoNotFoundError) as err:
+        raise Conflict("Проверь день, время и часовой пояс записи") from err
     payload["nutrients"] = (
         dto(e.nutrients) if e.nutrients else ratio(f["nutrients"], e.quantity, f["base_qty"])
     )
@@ -217,14 +230,22 @@ def audit(c, action, eid, prior, after, job=None):
     )
 
 
-def add_entry(c, e, job=None):
+def add_entry(c, e, job=None, *, from_archive=False):
     obj = raw_entry(c, e)
     eid = e.external_id
     row = c.execute("SELECT doc,removed FROM entries WHERE id=?", (eid,)).fetchone()
+    # New servings no longer infer retired metrics from old cards. Import and
+    # explicitly supplied legacy snapshots keep the original historical basis.
+    deriving = not from_archive and e.nutrients is None
     if row:
-        if not row["removed"] and dec(row["doc"]) == obj:
+        prior = dec(row["doc"])
+        same = tracked_view(prior) == tracked_view(obj) if deriving else prior == obj
+        if not row["removed"] and same:
             return False
         raise Conflict(f"Конфликт существующей записи: {eid}")
+    if deriving:
+        obj["nutrients"].update(dict.fromkeys(ARCHIVE_ONLY))
+        obj["estimated"] = [k for k in obj["estimated"] if k in TRACKED]
     c.execute(
         "INSERT INTO entries(id,day,food,doc) VALUES(?,?,?,?)", (eid, obj["day"], e.food_id, enc(obj))
     )
@@ -245,6 +266,33 @@ def edit_entry(c, eid, edit, job=None):
         note=edit.note,
         local_time=edit.local_time,
     )
+    changed_clock = prev["day"] != obj["day"] or prev.get("local_time") != edit.local_time
+    if "calendar_day" in edit.model_fields_set or "occurred_at" in edit.model_fields_set or changed_clock:
+        # Existing v1 items stay byte-for-byte unchanged on unrelated edits. New
+        # clients send explicit occurrence data; old clients updating a new row
+        # can still change its day/time without retaining an obsolete instant.
+        civil = edit.calendar_day
+        if civil is None and "calendar_day" not in edit.model_fields_set and prev.get("calendar_day"):
+            civil = actual_date(edit.day, edit.local_time)
+        if civil:
+            obj["calendar_day"] = civil.isoformat()
+        else:
+            obj.pop("calendar_day", None)
+        # Stating the same civil date explicitly (e.g. correcting quantity) is
+        # not a new moment, especially during the second occurrence of a DST hour.
+        if (
+            changed_clock
+            or prev.get("calendar_day") != obj.get("calendar_day")
+            or "occurred_at" in edit.model_fields_set
+        ):
+            obj.pop("occurred_at", None)
+            if edit.occurred_at:
+                obj["occurred_at"] = dto(edit)["occurred_at"]
+        stamp = datetime.fromisoformat(obj["occurred_at"]) if obj.get("occurred_at") else None
+        try:
+            verify_occurrence(edit.day, civil, edit.local_time, obj["timezone"], stamp)
+        except (ValueError, OverflowError) as err:
+            raise Conflict("Проверь день и время записи") from err
     obj["nutrients"] = ratio(prev["nutrients"], edit.quantity, prev["quantity"])
     c.execute("UPDATE entries SET doc=?,day=?,rev=rev+1 WHERE id=?", (enc(obj), obj["day"], eid))
     audit(c, "edit", eid, prev, obj, job)
@@ -284,12 +332,15 @@ def day(c, day_key, with_entries=True):
     ).fetchone()
     ref = dec(rs[0]) if rs else None
     confirmed = total_items(True)
-    totals = effective(confirmed, rows, ref, dec(rs[1]) if rs and rs[1] else None)
+    initial = dec(rs[1]) if rs and rs[1] else None
+    totals = effective(confirmed, rows, ref, initial)
+    correction = fiber.adjust(c, day_key, rows, ref, initial, totals)
     return {
         "day": day_key,
         "entries": rows if with_entries else [],
         "count": len(rows),
         "confirmed": confirmed,
+        "fiber_adjustment": correction,
         "totals": totals,
         "assumed": total_items(False),
         "reference": ref,
@@ -324,6 +375,8 @@ def import_pack(store: Store, pack: Transfer, apply=False):
             if prev != defaults and prev != pro:
                 raise Conflict("Профиль отличается; сначала сверь правила и цели")
             c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(pro),))
+        if pack.fiber_settings is not None:
+            counts["fiber_settings"] = fiber.imported(c, pack.fiber_settings, Conflict)
         for f in pack.foods:
             o = food_doc(f)
             ins = put_unique(c, "foods", "id", f.id, o)
@@ -331,7 +384,7 @@ def import_pack(store: Store, pack: Transfer, apply=False):
         grouped = defaultdict(list)
         summary_dates = {s.day.isoformat() for s in pack.summaries}
         for e in pack.entries:
-            ins = add_entry(c, e)
+            ins = add_entry(c, e, from_archive=True)
             counts["entries"]["new" if ins else "same"] += 1
             if (dt := e.day.isoformat()) in summary_dates:
                 grouped[dt].append(getentry(c, e.external_id))
@@ -367,6 +420,7 @@ def export_pack(c):
     return {
         "version": 1,
         "profile": read_profile(c),
+        "fiber_settings": fiber.exported(c),
         "foods": foods(c),
         "entries": entries,
         "summaries": [

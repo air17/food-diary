@@ -1116,3 +1116,18 @@ portion-install { display: block; }
 }
 .quick-entry:hover { background: #d7e6cb; }
 .balance-partial .goal-quality { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+#overnight-note:empty, .actual-day:empty { display: none; }
+#overnight-note:not(:empty) { display: block; margin-top: .2rem; }
+
+.overview-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr); grid-template-areas: "detail chart" "detail mean"; align-items: start; gap: 14px; }
+.overview-grid .trend-detail { grid-area: detail; }
+.overview-grid .trend-card { grid-area: chart; }
+.overview-grid .trend-stat { grid-area: mean; gap: 7px; }
+@media (max-width: 800px) {
+  .overview-grid { grid-template-columns: minmax(0,1fr); grid-template-areas: "detail" "chart" "mean"; }
+}
+
+.fiber-allowance { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.3rem .6rem; color:var(--muted); font-size:.8rem; }
+.fiber-allowance .quiet { padding:.28rem .4rem; font-size:.8rem; }
+.fiber-allowance span:empty { display:none; }
