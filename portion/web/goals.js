@@ -2,8 +2,15 @@
 // an unknown total (or an unresolved archive correction) is not.
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
-export const eveningHour = 21;
-export function assessGoal(day, key, profile, deviceHour = new Date().getHours()) {
+export const defaultReviewTime = "21:00";
+export function reviewMinute(profile) {
+  const [hour, minute] = (profile?.goal_review_time ?? defaultReviewTime).split(":").map(Number);
+  return hour * 60 + minute;
+}
+export function localMinute(now = new Date()) {
+  return now.getHours() * 60 + now.getMinutes();
+}
+export function assessGoal(day, key, profile, deviceMinute = localMinute()) {
   const low = (key === "kcal" ? profile.kcal_goal : profile[key + "_min"]) ?? 0;
   const high = (key === "kcal" ? profile.kcal_goal : profile[key + "_max"]) ?? 0;
   if (!low && !high) return null;
@@ -19,7 +26,7 @@ export function assessGoal(day, key, profile, deviceHour = new Date().getHours()
   const partial = incompleteDay || missing;
   const today = day.day === profile.today;
   const future = day.day > profile.today;
-  const highlightLow = today ? deviceHour >= eveningHour : !future && !partial;
+  const highlightLow = today ? deviceMinute >= reviewMinute(profile) : !future && !partial;
   const qualifier = [t?.estimated && "Приблизительно", partial && "По части записей"].filter(Boolean).join(" · ");
   const info = {target, value: v, limit: high || low, qualifier, partial, within: false};
   const result = (tone, note, within = false) => ({...info, tone, note, within});

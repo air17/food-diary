@@ -21,6 +21,7 @@ class GoalTest(unittest.TestCase):
                 r = http.post("/api/login", json={"password": "not-a-real-password"})
                 http.headers["x-csrf-token"] = r.json()["csrf"]
                 previous = http.get("/api/profile").json()
+                self.assertEqual(previous["goal_review_time"], "21:00")
                 self.assertEqual(previous["kcal_goal"], 2000)
                 self.assertEqual(previous["fiber_min"], 25)
                 self.assertEqual(previous["sat_fat_max"], 22)
@@ -55,6 +56,43 @@ class GoalTest(unittest.TestCase):
                     http.put("/api/profile", json={**goals, "protein_max": 75}).status_code, 422
                 )
 
+    def test_review_time_round_trip_and_legacy_writers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = store_at(tmp)
+            cfg = Settings(Path(tmp), "http://localhost", Path(tmp) / "offline.sock")
+            with TestClient(make_app(cfg, worker=False), base_url="http://localhost") as http:
+                r = http.post("/api/login", json={"password": "not-a-real-password"})
+                http.headers["x-csrf-token"] = r.json()["csrf"]
+                http.put(
+                    "/api/profile", json={"protein_min": 95, "rules": ["Synthetic"]}
+                ).raise_for_status()
+                for time in ("00:00", "23:59", "19:30"):
+                    r = http.put("/api/profile", json={"goal_review_time": time})
+                    r.raise_for_status()
+                    profile = r.json()["profile"]
+                    self.assertEqual((profile["goal_review_time"], profile["protein_min"]), (time, 95))
+                    self.assertEqual(profile["rules"], ["Synthetic"])
+                for bad in ("25:00", "19:60", "9:5", "", "21:00:00", None):
+                    self.assertEqual(
+                        http.put("/api/profile", json={"goal_review_time": bad}).status_code, 422
+                    )
+                # Older open clients don't know about the new preference. Keep it.
+                http.put("/api/profile", json={"fat_max": 70}).raise_for_status()
+                self.assertEqual(http.get("/api/profile").json()["goal_review_time"], "19:30")
+                with store.open() as db:
+                    payload = export_pack(db)
+                self.assertEqual(payload["profile"]["goal_review_time"], "19:30")
+                with tempfile.TemporaryDirectory() as backup:
+                    fresh = store_at(backup)
+                    import_pack(fresh, Transfer.model_validate(payload), True)
+                    with fresh.open() as db:
+                        self.assertEqual(read_profile(db)["goal_review_time"], "19:30")
+                # Old import replay omits this field. Do not write the model default over the choice.
+                del payload["profile"]["goal_review_time"]
+                import_pack(store, Transfer.model_validate(payload), True)
+                with store.open() as db:
+                    self.assertEqual(read_profile(db)["goal_review_time"], "19:30")
+
     def test_old_profile_does_not_replace_ranges_or_enable_empty_goal(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = store_at(tmp)
@@ -75,6 +113,7 @@ class GoalTest(unittest.TestCase):
                 )
                 a = read_profile(db)
                 self.assertEqual((a["kcal_goal"], a["protein_min"], a["protein_max"]), (1800, 81, 95))
+                self.assertEqual(a["goal_review_time"], "21:00")
                 self.assertIsNone(a["carbs_max"])
                 self.assertEqual(a["sat_fat_max"], 22)
             self.assertIsNone(Profile(protein_min=0, protein_max=0).protein_min)

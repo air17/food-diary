@@ -91,6 +91,9 @@ class Entry(Model):
 
 class Profile(Model):
     timezone: str = "UTC"
+    goal_review_time: str = Field(
+        default="21:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", max_length=5
+    )
     kcal_goal: float | None = Field(default=2000, gt=0, le=50000, allow_inf_nan=False)
     protein_min: Qty | None = None
     protein_max: Qty | None = None

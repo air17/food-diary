@@ -113,6 +113,17 @@ class ReconcileTest(unittest.TestCase):
             self.assertEqual(dec(db.execute("SELECT v FROM meta WHERE k='profile'").fetchone()[0]), profile)
             self.assertEqual(getentry(db, ITEM["external_id"])["nutrients"]["kcal"], 305)
 
+    def test_review_time_unchanged_by_legacy_or_new_reconcile(self):
+        with self.store.open(write=True) as db:
+            db.execute("UPDATE meta SET v=? WHERE k='profile'", (enc({"goal_review_time": "19:30"}),))
+        old = Transfer.model_validate({**self.original, "profile": {"timezone": "UTC"}})
+        for profile in ({"timezone": "UTC"}, {"goal_review_time": "22:15"}):
+            new = Transfer.model_validate({**self.new, "profile": profile})
+            reconcile_pack(self.store, old, new, True)
+            with self.store.open() as db:
+                saved = dec(db.execute("SELECT v FROM meta WHERE k='profile'").fetchone()[0])
+            self.assertEqual(saved, {"goal_review_time": "19:30"})
+
     def test_tombstones_and_omissions(self):
         with self.store.open(write=True) as c:
             remove_entry(c, ITEM["external_id"], 1)

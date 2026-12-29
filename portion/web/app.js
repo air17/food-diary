@@ -1,4 +1,4 @@
-import { assessGoal, eveningHour, goalSymbols, goalSummary } from "./goals.js";
+import { assessGoal, defaultReviewTime, goalSymbols, goalSummary, localMinute, reviewMinute } from "./goals.js";
 import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
@@ -258,7 +258,10 @@ function goalSettings(p) {
     input("kcal_goal", "Энергия, ккал") +
     ["protein","fat","carbs"].map(k => '<fieldset class="goal-fields"><legend>' + labels[k] + ', г</legend><div class="grid">' +
       input(k+"_min","От") + input(k+"_max","До") + '</div></fieldset>').join("") +
-    '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>';
+    '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>' +
+    '<label for="goal-review-time">Оценивать недобор после<input type="time" step="60" required id="goal-review-time" name="goal_review_time" ' +
+    'aria-describedby="review-time-help" value="' + h(p.goal_review_time ?? defaultReviewTime) +
+    '"></label><p class="miniText" id="review-time-help">По местному времени устройства</p>';
 }
 
 function chart(data) {
@@ -539,7 +542,7 @@ function settings() {
     `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
 }
-// A phone may cross 21:00 while the owner is typing. Refresh only derived
+// A phone may cross the configured review time while the owner is typing. Refresh only derived
 // feedback: never rebuild the input form, change the selected date, or move focus.
 function refreshGoalSurfaces() {
   if (!S.profile) return;
@@ -569,12 +572,12 @@ let lastGoalPhase, goalClock;
 function watchGoalClock() {
   clearTimeout(goalClock);
   if (document.hidden) return;
-  const now = new Date(), evening = now.getHours() >= eveningHour;
-  const phase = now.toDateString() + (evening ? " evening" : " day");
+  const now = new Date(), cutoff = reviewMinute(S.profile), evening = localMinute(now) >= cutoff;
+  const phase = now.toDateString() + ":" + cutoff + (evening ? " evening" : " day");
   if (lastGoalPhase !== undefined && lastGoalPhase !== phase) refreshGoalSurfaces();
   lastGoalPhase = phase;
   const next = new Date(now);
-  next.setHours(evening ? 24 : eveningHour, 0, 0, 0);
+  next.setHours(evening ? 24 : Math.floor(cutoff / 60), evening ? 0 : cutoff % 60, 0, 0);
   goalClock = setTimeout(watchGoalClock, Math.max(1, next - now));
 }
 document.addEventListener("visibilitychange", watchGoalClock);
@@ -595,6 +598,7 @@ async function show(page = S.page) {
     const profile = await api("/api/profile");
     if (seq !== S.serial) return;
     S.profile = profile;
+    watchGoalClock();
     S.date = profile.today;
   }
   if (page === "diary") {
@@ -1179,12 +1183,13 @@ async function submitForm(ev) {
       if (pendingProfileWrite) return;
       pendingProfileWrite = api("/api/profile", "PUT", {
         timezone: get("timezone"),
+        goal_review_time: get("goal_review_time"),
         ...Object.fromEntries(goalFields.map(k => [k, get(k) === "" ? null : Number(get(k))])),
         rules: get("rules")
           .split("\n")
           .map((s) => s.trim())
           .filter(Boolean),
-      }).then(({profile}) => { S.profile = profile; });
+      }).then(({profile}) => { S.profile = profile; watchGoalClock(); });
       try {
         await pendingProfileWrite;
         toast("Сохранено");

@@ -38,6 +38,7 @@ def run(origin):
             nav.get_by_role("button", name="Настройки").click()
             settings = {
                 "kcal_goal": "2000",
+                "goal_review_time": "21:00",
                 "protein_min": "100",
                 "protein_max": "120",
                 "fat_min": "",
@@ -122,7 +123,19 @@ def run(origin):
             state("protein", "met", "В диапазоне")
             state("sat_fat", "met", "В пределах")
             # Compare what is already recorded, not whether the user finished the day.
-            p.clock.pause_at("2030-07-01T20:59:59-04:00")
+            # Saving a minute-level cutoff must re-arm the timer, without a reload.
+            p.clock.pause_at("2030-07-01T19:29:59-04:00")
+            nav.get_by_role("button", name="Настройки").click()
+            cutoff = p.get_by_label("Оценивать недобор после")
+            expect(cutoff).to_have_value("21:00")
+            expect(p.locator("#review-time-help")).to_have_text("По местному времени устройства")
+            cutoff.fill("19:30")
+            with p.expect_response(
+                lambda r: r.url.endswith("/api/profile") and r.request.method == "PUT"
+            ) as saved:
+                p.locator("#profile button[type=submit]").click()
+            assert saved.value.json()["profile"]["goal_review_time"] == "19:30"
+            nav.get_by_role("button", name="Дневник", exact=True).click()
             choose_day(today)
             expect(p.get_by_role("heading", name="Сегодня")).to_be_visible()
             assert state("protein", "met", "В диапазоне") == green
@@ -136,11 +149,20 @@ def run(origin):
             draft.fill("Черновик без отправки")
             draft.focus()
             p.clock.fast_forward(1000)
-            assert p.evaluate("new Date().getHours()") == 21
+            assert p.evaluate("[new Date().getHours(), new Date().getMinutes()]") == [19, 30]
             assert state("fiber", "low", "Ниже цели на 1,5 г") == red
             expect(balance.locator(".balance-score")).to_have_text("В норме: 2 из 4")
             expect(draft).to_be_focused()
             expect(draft).to_have_value("Черновик без отправки")
+            # Moving the cutoff later must take effect in this same open tab.
+            nav.get_by_role("button", name="Настройки").click()
+            expect(cutoff).to_have_value("19:30")
+            cutoff.fill("21:00")
+            p.locator("#profile button[type=submit]").click()
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            assert state("fiber", "progress", "До цели 1,5 г") == progress
+            p.clock.fast_forward(90 * 60 * 1000)
+            assert state("fiber", "low", "Ниже цели на 1,5 г") == red
             # An upper limit can be green on a non-final day too. A missing measurement cannot.
             choose_day("2022-10-08")
             state("kcal", "unknown", "Нет данных")
