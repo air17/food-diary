@@ -27,8 +27,10 @@ def run(origin):
                 viewport={"width": width, "height": height},
                 is_mobile=label != "desktop",
                 has_touch=label != "desktop",
+                timezone_id="America/New_York",  # Diary fixture uses UTC, local warning uses the device.
             )
             p = ctx.new_page()
+            p.clock.install(time="2030-07-01T12:00:00-04:00")
             p.goto(origin)
             p.get_by_label("Пароль").fill("demo-browser-test-only")
             p.get_by_role("button", name="Войти", exact=True).click()
@@ -36,6 +38,7 @@ def run(origin):
             nav.get_by_role("button", name="Настройки").click()
             settings = {
                 "kcal_goal": "2000",
+                "goal_review_time": "21:00",
                 "protein_min": "100",
                 "protein_max": "120",
                 "fat_min": "",
@@ -50,10 +53,24 @@ def run(origin):
             p.locator("#profile button[type=submit]").click()
             expect(p.locator("#toast")).to_have_text("Сохранено")
             nav.get_by_role("button", name="Дневник", exact=True).click()
-            p.locator("#selectdate").fill("2022-10-04")
+
+            def choose_day(day):
+                p.locator("#selectdate").fill(day)
+                # The input changes before the async diary fetch finishes. Wait for the
+                # new heading, not just a state that might also exist on the previous day.
+                heading = p.evaluate(
+                    """day => new Intl.DateTimeFormat("ru-RU", {
+                    weekday: "long", day: "numeric", month: "long", timeZone: "UTC"
+                }).format(new Date(day + "T12:00:00Z"))""",
+                    day,
+                )
+                expect(p.locator(".heading .date")).to_have_text(heading)
+
+            today = p.locator("#selectdate").input_value()
+            choose_day("2022-10-04")
             balance = p.locator(".balance-card")
             expect(balance.locator(".hero .value b")).to_have_text("≈1 935")
-            expect(balance.locator(".balance-score")).to_have_text("В норме: 1 из 4")
+            expect(balance.locator(".balance-score")).to_have_text("В норме: 2 из 4")
             expect(balance.locator('[data-goal="fat"]')).to_have_count(0)
             expect(balance.locator(".untargeted")).to_contain_text("64 г")
             expect(p.get_by_text("Как работает ввод", exact=True)).to_have_count(0)
@@ -70,15 +87,14 @@ def run(origin):
                 assert contrast(*colors) >= 4.5, (key, colors)
                 return colors
 
-            amber = state("kcal", "working", "До цели 65 ккал")
+            near = state("kcal", "met", "До цели 65 ккал · в пределах 5%")
             red = state("protein", "low", "Ниже цели на 22 г")
             assert state("sat_fat", "over", "Выше на 6 г") == red
             green = state("fiber", "met", "Минимум набран")
-            assert len({tuple(amber), tuple(red), tuple(green)}) == 3
+            assert near == green and red != green
             # Pixel-visible states, not class names alone. These RGB values are the
             # computed solid foregrounds used by the status and amount on each row.
             assert red[0] == "rgb(159, 50, 65)" and green[0] == "rgb(33, 99, 70)"
-            assert amber[0] == "rgb(121, 71, 7)"
             assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
             if capture := os.getenv("PORTION_GOAL_CAPTURES"):
                 out = Path(capture)
@@ -95,17 +111,82 @@ def run(origin):
 
             # With explicitly incomplete evidence, do not erase amounts, or declare a
             # missed floor / safe capped range as a final result. Proven excess remains red.
-            p.locator("#selectdate").fill("2022-10-05")
-            state("kcal", "working", "До цели 680 ккал")
-            state("protein", "working", "До цели 22 г")
+            choose_day("2022-10-05")
+            amber = state("kcal", "working", "До цели 680 ккал")
+            assert state("protein", "working", "До цели 22 г") == amber
+            assert amber[0] == "rgb(121, 71, 7)"
             state("sat_fat", "over", "Уже выше на 6 г")
             state("fiber", "met", "Минимум набран")
             expect(balance.locator('[data-goal="protein"]')).to_contain_text("По части записей")
-            p.locator("#selectdate").fill("2022-10-06")
+            choose_day("2022-10-06")
             expect(balance.locator(".balance-score")).to_have_text("✓ Все цели в норме")
             state("protein", "met", "В диапазоне")
-            state("sat_fat", "met", "В пределах лимита")
-            p.locator("#selectdate").fill("2022-10-07")
+            state("sat_fat", "met", "В пределах")
+            # Compare what is already recorded, not whether the user finished the day.
+            # Saving a minute-level cutoff must re-arm the timer, without a reload.
+            p.clock.pause_at("2030-07-01T19:29:59-04:00")
+            nav.get_by_role("button", name="Настройки").click()
+            cutoff = p.get_by_label("Оценивать недобор после")
+            expect(cutoff).to_have_value("21:00")
+            expect(p.locator("#review-time-help")).to_have_text("По местному времени устройства")
+            cutoff.fill("19:30")
+            with p.expect_response(
+                lambda r: r.url.endswith("/api/profile") and r.request.method == "PUT"
+            ) as saved:
+                p.locator("#profile button[type=submit]").click()
+            assert saved.value.json()["profile"]["goal_review_time"] == "19:30"
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            choose_day(today)
+            expect(p.get_by_role("heading", name="Сегодня")).to_be_visible()
+            assert state("protein", "met", "В диапазоне") == green
+            assert state("kcal", "met", "До цели 58,5 ккал · в пределах 5%") == green
+            assert state("sat_fat", "over", "Уже выше на 2,5 г") == red
+            progress = state("fiber", "progress", "До цели 1,5 г")
+            assert progress[0] == "rgb(54, 90, 114)"
+            expect(balance.locator(".balance-score")).to_have_text("В норме: 2 из 4")
+            expect(balance.locator(".balance-footnote")).to_contain_text("День записан не полностью")
+            draft = p.locator("#phrase")
+            draft.fill("Черновик без отправки")
+            draft.focus()
+            p.clock.fast_forward(1000)
+            assert p.evaluate("[new Date().getHours(), new Date().getMinutes()]") == [19, 30]
+            assert state("fiber", "low", "Ниже цели на 1,5 г") == red
+            expect(balance.locator(".balance-score")).to_have_text("В норме: 2 из 4")
+            expect(draft).to_be_focused()
+            expect(draft).to_have_value("Черновик без отправки")
+            # Moving the cutoff later must take effect in this same open tab.
+            nav.get_by_role("button", name="Настройки").click()
+            expect(cutoff).to_have_value("19:30")
+            cutoff.fill("21:00")
+            p.locator("#profile button[type=submit]").click()
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            assert state("fiber", "progress", "До цели 1,5 г") == progress
+            p.clock.fast_forward(90 * 60 * 1000)
+            assert state("fiber", "low", "Ниже цели на 1,5 г") == red
+            # An upper limit can be green on a non-final day too. A missing measurement cannot.
+            choose_day("2022-10-08")
+            state("kcal", "unknown", "Нет данных")
+            assert state("sat_fat", "met", "В пределах") == green
+            assert state("protein", "met", "В диапазоне") == green
+            expect(balance.locator(".balance-score")).to_have_text("В норме: 2 из 3 с данными")
+            # Exactly 95% or 105% of the corresponding boundary is still green;
+            # keep the exact difference visible instead of claiming an exact hit.
+            choose_day("2022-10-09")
+            expect(balance.locator(".balance-score")).to_have_text("✓ Все цели в норме")
+            for key, delta in (
+                ("kcal", "До цели 100 ккал"),
+                ("protein", "Выше на 6 г"),
+                ("sat_fat", "Выше на 1 г"),
+                ("fiber", "До цели 1,25 г"),
+            ):
+                assert state(key, "met", delta + " · в пределах 5%") == green
+            choose_day("2022-10-10")
+            state("kcal", "over", "Выше на 100,1 ккал")
+            state("protein", "low", "Ниже цели на 5,1 г")
+            state("sat_fat", "over", "Выше на 1,1 г")
+            state("fiber", "low", "Ниже цели на 1,26 г")
+            expect(balance.locator(".balance-score")).to_have_text("В норме: 0 из 4")
+            choose_day("2022-10-07")
             state("kcal", "unknown", "Нет данных")
             expect(balance.locator(".balance-score")).to_have_count(0)
             expect(balance.locator("progress")).to_have_count(0)

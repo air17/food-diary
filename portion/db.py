@@ -317,7 +317,11 @@ def import_pack(store: Store, pack: Transfer, apply=False):
         if pack.profile:
             prev = read_profile(c)
             pro = dto(pack.profile)
-            if prev != dto(Profile()) and prev != pro:
+            defaults = dto(Profile())
+            if "goal_review_time" not in pack.profile.model_fields_set:
+                # A legacy archive says nothing about the owner's chosen review time.
+                defaults["goal_review_time"] = pro["goal_review_time"] = prev["goal_review_time"]
+            if prev != defaults and prev != pro:
                 raise Conflict("Профиль отличается; сначала сверь правила и цели")
             c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(pro),))
         for f in pack.foods:

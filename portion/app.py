@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import Field
+from pydantic import Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -282,7 +282,13 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     @app.put("/api/profile", dependencies=private)
     def profile_save(p: Profile):
         with store.open(write=True) as c:
-            c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(dto(p)),))
+            # An older tab doesn't send fields introduced by a newer release.
+            # Merge only explicitly submitted preferences; null still clears a goal.
+            try:
+                merged = Profile.model_validate({**read_profile(c), **p.model_dump(exclude_unset=True)})
+            except ValidationError:
+                raise HTTPException(422, "Проверь границы дневных ориентиров.") from None
+            c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(dto(merged)),))
         return {"ok": True, "profile": profile()}
 
     @app.get("/api/foods", dependencies=private)

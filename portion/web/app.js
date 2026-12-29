@@ -1,4 +1,4 @@
-import { assessGoal, goalSymbols, goalSummary } from "./goals.js";
+import { assessGoal, defaultReviewTime, goalSymbols, goalSummary, localMinute, reviewMinute } from "./goals.js";
 import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
@@ -258,7 +258,10 @@ function goalSettings(p) {
     input("kcal_goal", "Энергия, ккал") +
     ["protein","fat","carbs"].map(k => '<fieldset class="goal-fields"><legend>' + labels[k] + ', г</legend><div class="grid">' +
       input(k+"_min","От") + input(k+"_max","До") + '</div></fieldset>').join("") +
-    '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>';
+    '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>' +
+    '<label for="goal-review-time">Оценивать недобор после<input type="time" step="60" required id="goal-review-time" name="goal_review_time" ' +
+    'aria-describedby="review-time-help" value="' + h(p.goal_review_time ?? defaultReviewTime) +
+    '"></label><p class="miniText" id="review-time-help">По местному времени устройства</p>';
 }
 
 function chart(data) {
@@ -288,7 +291,8 @@ function chart(data) {
 function goalLegend(d, key) {
   if (!goal(d, key)) return "";
   return '<div class="goal-legend" aria-label="Цвета графика"><span class="tone-met">В норме</span>' +
-    '<span class="tone-working">В процессе</span><span class="tone-over">Вне цели</span></div>';
+    '<span class="tone-progress">День идёт</span><span class="tone-working">Неполный день</span>' +
+    '<span class="tone-over">Вне цели</span></div>';
 }
 function weekCard() {
   let n = S.week.filter((x) => agg(x, "kcal") != null).length;
@@ -465,11 +469,14 @@ function archiveNote(d, metric = "kcal") {
     lines.push("Эту сумму нужно сверить: по сохранившимся записям часть значений не восстановить.");
   return '<div class="ref"><strong>' + h(quality(d)) + '</strong><p class="miniText">' + h(lines.join(" ")) + '</p></div>';
 }
+function trendLabel(d, metric, g) {
+  return shortDate(d.day) + ": " + (agg(d, metric) == null ? "нет данных" : nt(d, metric) + " " + unit(metric)) + (g ? " · " + g.note : "");
+}
 function trendBar(d, max, selected, metric) {
   const t = agg(d, metric), value = t?.value;
   const height = value == null ? 0 : Math.max(2, 88 * value / max);
   const g = goal(d, metric);
-  const tip = shortDate(d.day) + ": " + (value == null ? "нет данных" : nt(d, metric) + " " + unit(metric)) + (g ? " · " + g.note : "");
+  const tip = trendLabel(d, metric, g);
   return '<button type="button" class="trend-day ' + goalTone(g) + '" data-action="trendday" data-day="' + d.day + '" aria-pressed="' + selected + '" tabindex="' + (selected ? 0 : -1) + '" aria-label="' + h(tip) + '">' +
     '<svg viewBox="0 0 24 96" preserveAspectRatio="none" aria-hidden="true">' +
     (height ? '<rect class="bar-value" x="2" width="20" rx="3" height="' + height + '" y="' + (94 - height) + '"/>' : '<path d="M7 92H17" class="bar-absent"/>') +
@@ -535,6 +542,48 @@ function settings() {
     `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
 }
+// A phone may cross the configured review time while the owner is typing. Refresh only derived
+// feedback: never rebuild the input form, change the selected date, or move focus.
+function refreshGoalSurfaces() {
+  if (!S.profile) return;
+  if (S.page === "diary" && S.d) {
+    const balance = root.querySelector(".balance-card"), week = root.querySelector(".weekcard");
+    if (balance) balance.outerHTML = dailyBalance(S.d);
+    if (week) week.outerHTML = weekCard();
+  } else if (S.page === "overview") {
+    const points = new Map(S.week.map(d => [d.day, d]));
+    for (const b of root.querySelectorAll(".trend-day")) {
+      const d = points.get(b.dataset.day);
+      if (!d) continue;
+      const g = goal(d, S.metric);
+      b.className = "trend-day " + goalTone(g);
+      b.setAttribute("aria-label", trendLabel(d, S.metric, g));
+    }
+    const detail = root.querySelector("#trend-detail"), day = points.get(S.trendDay);
+    if (detail && day) {
+      const fresh = document.createElement("template");
+      fresh.innerHTML = trendDetail(day, S.metric);
+      for (const sel of [".trend-metric", ".trend-macros"])
+        detail.querySelector(sel)?.replaceWith(fresh.content.querySelector(sel));
+    }
+  }
+}
+let lastGoalPhase, goalClock;
+function watchGoalClock() {
+  clearTimeout(goalClock);
+  if (document.hidden) return;
+  const now = new Date(), cutoff = reviewMinute(S.profile), evening = localMinute(now) >= cutoff;
+  const phase = now.toDateString() + ":" + cutoff + (evening ? " evening" : " day");
+  if (lastGoalPhase !== undefined && lastGoalPhase !== phase) refreshGoalSurfaces();
+  lastGoalPhase = phase;
+  const next = new Date(now);
+  next.setHours(evening ? 24 : Math.floor(cutoff / 60), evening ? 0 : cutoff % 60, 0, 0);
+  goalClock = setTimeout(watchGoalClock, Math.max(1, next - now));
+}
+document.addEventListener("visibilitychange", watchGoalClock);
+window.addEventListener("focus", watchGoalClock);
+watchGoalClock();
+
 let pendingProfileWrite = null;
 async function show(page = S.page) {
   const seq = ++S.serial;
@@ -549,6 +598,7 @@ async function show(page = S.page) {
     const profile = await api("/api/profile");
     if (seq !== S.serial) return;
     S.profile = profile;
+    watchGoalClock();
     S.date = profile.today;
   }
   if (page === "diary") {
@@ -1133,12 +1183,13 @@ async function submitForm(ev) {
       if (pendingProfileWrite) return;
       pendingProfileWrite = api("/api/profile", "PUT", {
         timezone: get("timezone"),
+        goal_review_time: get("goal_review_time"),
         ...Object.fromEntries(goalFields.map(k => [k, get(k) === "" ? null : Number(get(k))])),
         rules: get("rules")
           .split("\n")
           .map((s) => s.trim())
           .filter(Boolean),
-      }).then(({profile}) => { S.profile = profile; });
+      }).then(({profile}) => { S.profile = profile; watchGoalClock(); });
       try {
         await pendingProfileWrite;
         toast("Сохранено");
