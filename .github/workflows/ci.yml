@@ -49,3 +49,4 @@ jobs:
           python -m tests.browser_smoke
           python -m tests.pwa_browser
           python -m tests.device_browser
+          python -m tests.goals_browser

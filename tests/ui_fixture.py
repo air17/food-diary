@@ -34,6 +34,28 @@ def main():
             "servings": [{"name": "Миска", "quantity": 50}],
             "source": "Синтетический пример",
         }
+        # Synthetic reference days cover the same UI branch as imported diary totals.
+        demo_totals = {"kcal": 1935, "protein": 78, "fat": 64, "carbs": 210, "sat_fat": 26, "fiber": 31}
+        goal_days = [
+            {
+                "day": "2022-10-04",
+                "nutrients": demo_totals,
+                "completeness": "final",
+                "estimated": list(demo_totals),
+            },
+            {
+                "day": "2022-10-05",
+                "nutrients": {**demo_totals, "kcal": 1320, "fiber": 30, "fat": None},
+                "completeness": "partial",
+                "estimated": ["protein"],
+            },
+            {
+                "day": "2022-10-06",
+                "nutrients": {"kcal": 2000, "protein": 102, "fat": 57, "sat_fat": 19, "fiber": 25},
+                "completeness": "final",
+                "estimated": ["protein", "fiber"],
+            },
+        ]
         import_pack(
             store,
             Transfer.model_validate(
@@ -49,12 +71,13 @@ def main():
                         }
                     ],
                     "summaries": [
+                        *goal_days,
                         {
                             "day": "2030-01-01",
                             "nutrients": {"kcal": 1875},
                             "completeness": "final",
                             "estimated": ["kcal"],
-                        }
+                        },
                     ],
                     "profile": {
                         "timezone": "UTC",
