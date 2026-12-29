@@ -3,6 +3,7 @@
 import argparse
 import os
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 import uvicorn
 
@@ -37,6 +38,29 @@ def main():
         # Synthetic reference days cover the same UI branch as imported diary totals.
         demo_totals = {"kcal": 1935, "protein": 78, "fat": 64, "carbs": 210, "sat_fat": 26, "fiber": 31}
         goal_days = [
+            {
+                # Today can have an incomplete imported snapshot even after new entries.
+                "day": datetime.now(UTC).date().isoformat(),
+                "nutrients": {"kcal": 1941.5, "protein": 111.5, "sat_fat": 22.5, "fiber": 23.5},
+                "completeness": "partial",
+                "estimated": ["protein", "sat_fat", "fiber"],
+            },
+            {
+                "day": "2022-10-08",
+                "nutrients": {"protein": 105, "sat_fat": 17, "fiber": 19},
+                "completeness": "unknown",
+                "estimated": ["protein", "sat_fat"],
+            },
+            {
+                "day": "2022-10-09",
+                "nutrients": {"kcal": 1900, "protein": 126, "sat_fat": 21, "fiber": 23.75},
+                "completeness": "final",
+            },
+            {
+                "day": "2022-10-10",
+                "nutrients": {"kcal": 2100.1, "protein": 94.9, "sat_fat": 21.1, "fiber": 23.74},
+                "completeness": "final",
+            },
             {
                 "day": "2022-10-04",
                 "nutrients": demo_totals,

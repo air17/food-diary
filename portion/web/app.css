@@ -1036,6 +1036,7 @@ portion-install { display: block; }
 /* Identical goal semantics in the ledger, the selected day and each chart.
    Color identifies direction; the icon + exact delta also work without color. */
 .tone-met     { --signal: #216346; --tint: #e9f6ec; --track: #c9e6d3; --bar: #338257; --accent: #c6e8d2; }
+.tone-progress { --signal: #365a72; --tint: #eef5fa; --track: #d7e5ef; --bar: #61869d; --accent: #d4e4ee; }
 .tone-working { --signal: #794707; --tint: #fff4d9; --track: #f2dfb5; --bar: #ae7511; --accent: #f4dfaa; }
 .tone-over,
 .tone-low    { --signal: #9f3241; --tint: #fff0ef; --track: #f4d5d4; --bar: #c64a54; --accent: #f5d6d5; }

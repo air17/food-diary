@@ -2,7 +2,8 @@
 // an unknown total (or an unresolved archive correction) is not.
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
-export function assessGoal(day, key, profile) {
+export const eveningHour = 21;
+export function assessGoal(day, key, profile, deviceHour = new Date().getHours()) {
   const low = (key === "kcal" ? profile.kcal_goal : profile[key + "_min"]) ?? 0;
   const high = (key === "kcal" ? profile.kcal_goal : profile[key + "_max"]) ?? 0;
   if (!low && !high) return null;
@@ -16,33 +17,37 @@ export function assessGoal(day, key, profile) {
   const incompleteDay = Boolean(ref && ref.completeness !== "final");
   const missing = (t?.missing ?? 0) > 0;
   const partial = incompleteDay || missing;
-  const ended = !partial && (ref?.completeness === "final" || day.day < profile.today);
+  const today = day.day === profile.today;
+  const future = day.day > profile.today;
+  const highlightLow = today ? deviceHour >= eveningHour : !future && !partial;
   const qualifier = [t?.estimated && "Приблизительно", partial && "По части записей"].filter(Boolean).join(" · ");
   const info = {target, value: v, limit: high || low, qualifier, partial, within: false};
   const result = (tone, note, within = false) => ({...info, tone, note, within});
 
   if (v == null) return result("unknown", "Нет данных");
   if (t.uncertain) return result("unknown", "Нужна сверка");
-  // Unknown food quantities are nonnegative: exceeding the cap, or reaching
-  // a minimum-only goal, can already be visible in the known subtotal.
-  if (high && v > high) {
-    return result("over", (partial ? "Уже выше на " : "Выше на ") + amount(v - high));
-  }
-  if (missing && !(low && !high && v >= low)) return result("working", "Не все значения учтены");
+  // Allow a 5% margin relative to the nearest configured boundary, inclusively.
+  // Compare scaled amounts to avoid treating 23.1 / 22, e.g., as just outside.
+  const inside = (a, b) => a <= b + Number.EPSILON * 8 * Math.max(Math.abs(a), Math.abs(b));
+  const belowMargin = low > 0 && !inside(low * 95, v * 100);
+  const aboveMargin = high > 0 && !inside(v * 100, high * 105);
+  if (aboveMargin) return result("over", (partial ? "Уже выше на " : "Выше на ") + amount(v - high));
+  // Known subtotals are lower bounds. A missing measurement can hide an excess;
+  // it cannot undo the minimum already reached for a minimum-only goal.
+  if (missing && !(low && !high && !belowMargin)) return result("unknown", "Не все значения учтены");
+  if (high && v > high) return result("met", "Выше на " + amount(v - high) + " · в пределах 5%", true);
   if (low && v < low) {
-    // Amber when still filling the day, or just shy of the line. The final
-    // 5% is a visual cue only: it never changes the goal or counts it as met.
-    const close = v >= low * .95;
-    const tone = ended && !close ? "low" : "working";
+    if (!belowMargin) return result("met", "До цели " + amount(low - v) + " · в пределах 5%", true);
+    const tone = highlightLow ? "low" : today || future ? "progress" : "working";
     return result(tone, (tone === "low" ? "Ниже цели на " : "До цели ") + amount(low - v));
   }
-  if (partial && high) return result("working", "Пока в пределах");
+  // The range describes the recorded total right now; a day can still be open.
   if (low && high) return result("met", low === high ? "Точно в цель" : "В диапазоне", true);
   if (low) return result("met", "Минимум набран", true);
-  return result("met", ended ? "В пределах лимита" : "Пока в пределах", true);
+  return result("met", "В пределах", true);
 }
 
-export const goalSymbols = {met: "✓", working: "→", low: "↓", over: "↑", unknown: "·"};
+export const goalSymbols = {met: "✓", progress: "→", working: "→", low: "↓", over: "↑", unknown: "·"};
 
 export function goalSummary(goals) {
   const configured = goals.filter(Boolean);
