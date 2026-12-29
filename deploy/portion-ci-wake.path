@@ -1,0 +1,7 @@
+[Unit]
+Description=Queue the normal Portion updater after a restricted CI signal
+[Path]
+PathChanged=/var/lib/portion-ci-wake/request
+Unit=portion-update.service
+[Install]
+WantedBy=multi-user.target
