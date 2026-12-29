@@ -5,9 +5,15 @@ from math import isfinite
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-NAMES = ("kcal", "protein", "fat", "carbs", "sat_fat", "fiber", "sugar", "salt")
+from .fiber import FiberSettings
+
+# Only these six are collected by the app. Older private archives/Health clients
+# still round-trip their prior sugar/salt measurements; no destructive migration.
+TRACKED = ("kcal", "protein", "fat", "carbs", "sat_fat", "fiber")
+ARCHIVE_ONLY = ("sugar", "salt")
+NAMES = TRACKED + ARCHIVE_ONLY
 CORE_NUTRIENTS = ("kcal", "protein", "fat", "carbs", "sat_fat")
 NutKey = Literal["kcal", "protein", "fat", "carbs", "sat_fat", "fiber", "sugar", "salt"]
 Number = Annotated[float, Field(ge=0, le=999999, allow_inf_nan=False)]
@@ -21,6 +27,21 @@ State = Literal["confirmed", "assumed"]
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def tracked_view(value):
+    """Project a catalogue/day onto active metrics without modifying its persisted snapshot."""
+    if isinstance(value, dict):
+        return {
+            k: [x for x in v if x not in ARCHIVE_ONLY]
+            if k == "estimated" and isinstance(v, list)
+            else tracked_view(v)
+            for k, v in value.items()
+            if k not in ARCHIVE_ONLY
+        }
+    if isinstance(value, list):
+        return [tracked_view(v) for v in value]
+    return value
 
 
 class Nutrition(Model):
@@ -75,6 +96,9 @@ class Food(Model):
 
 
 class Entry(Model):
+    # Absent on old files/snapshots. Never infer their civil date from the clock.
+    calendar_day: date | None = Field(default=None, exclude_if=lambda v: v is None)
+    occurred_at: AwareDatetime | None = Field(default=None, exclude_if=lambda v: v is None)
     external_id: Key
     day: date
     food_id: Key
@@ -159,6 +183,7 @@ class Review(Model):
 class Transfer(Model):
     version: Literal[1]
     profile: Profile | None = None
+    fiber_settings: FiberSettings | None = None
     foods: list[Food] = Field(default_factory=list, max_length=30000)
     entries: list[Entry] = Field(default_factory=list, max_length=300000)
     summaries: list[Summary] = Field(default_factory=list, max_length=36500)
@@ -170,6 +195,9 @@ class Login(Model):
 
 
 class Command(Model):
+    submitted_at: AwareDatetime | None = (
+        None  # Device instant for meal defaults, never for audit/rate limits.
+    )
     reply_to: Key | None = None
     key: str = Field(min_length=8, max_length=120, pattern=r"^[a-zA-Z0-9._:-]+$")
     text: str = Field(min_length=1, max_length=3000)
@@ -177,6 +205,8 @@ class Command(Model):
 
 
 class EntryEdit(Model):
+    calendar_day: date | None = None
+    occurred_at: AwareDatetime | None = None
     revision: int = Field(ge=1)
     local_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     quantity: Qty

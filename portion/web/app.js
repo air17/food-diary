@@ -1,4 +1,6 @@
+import { calendarFor, clockSnapshot, deviceZone, diaryMinute } from "./diary-clock.js";
 import { assessGoal, defaultReviewTime, goalSymbols, goalSummary, localMinute, reviewMinute } from "./goals.js";
+import { fiberText, fiberInput, fiberSettings } from "./fiber.js";
 import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
@@ -8,6 +10,9 @@ const S = {
   page: "diary",
   date: "",
   profile: null,
+  followToday: true,
+  pendingToday: false,
+  fiberRoutine: null,
   d: null,
   week: [],
   foods: [],
@@ -32,8 +37,6 @@ const labels = {
   carbs: "Углеводы",
   sat_fat: "Насыщенные жиры",
   fiber: "Клетчатка",
-  sugar: "Сахар",
-  salt: "Соль",
 };
 const units = { g: "г", ml: "мл", pc: "шт." };
 const navs = [
@@ -113,7 +116,7 @@ function toast(t) {
   toastTimer = setTimeout(() => (v.textContent = ""), 3600);
 }
 async function api(url, method = "GET", data) {
-  const opts = { method, credentials: "same-origin", headers: {} };
+  const opts = { method, credentials: "same-origin", headers: {"X-Device-Timezone": deviceZone()} };
   if (method !== "GET") {
     opts.headers["X-CSRF-Token"] = S.csrf;
     if (data !== undefined) {
@@ -232,7 +235,7 @@ function hero(d) {
 }
 function dailyBalance(d) {
   const goals = goalKeys.map(k => goal(d, k));
-  const metrics = d.count || d.reference ? goalKeys.slice(1) : [];
+  const metrics = d.count || d.reference ? goalKeys.slice(1) : d.fiber_adjustment?.added_grams ? ["fiber"] : [];
   const configured = metrics.filter(k => goal(d,k));
   const untracked = metrics.filter(k => !goal(d,k));
   const summary = goalSummary(goals);
@@ -249,6 +252,8 @@ function dailyBalance(d) {
     (summary ? '<span class="balance-score' + (allMet ? ' all-met' : '') + '">' + (allMet ? '✓ ' : '') + h(summary) + '</span>' : '') + '</header>' +
     hero(d) + (rows ? '<div class="nutrient-lines">' + rows + '</div>' : '') +
     (raw ? '<dl class="untargeted">' + raw + '</dl>' : '') +
+    '<div class="fiber-allowance"><span>' + h(fiberText(d.fiber_adjustment)) + '</span>' +
+    btn("editfiber", "Поправка на клетчатку", "quiet", idAttr("day", d.day)) + '</div>' +
     ((approximate || partial) ? '<p class="balance-footnote">' + [partial && "День записан не полностью", approximate && "≈ Приблизительные значения"].filter(Boolean).join(" · ") + '</p>' : '') + totalsNote(d) + '</section>';
 }
 function goalSettings(p) {
@@ -257,7 +262,7 @@ function goalSettings(p) {
   return '<p class="miniText">Пустое поле отключает ориентир. В дневнике останется только съеденное количество без цветной шкалы.</p>' +
     input("kcal_goal", "Энергия, ккал") +
     ["protein","fat","carbs"].map(k => '<fieldset class="goal-fields"><legend>' + labels[k] + ', г</legend><div class="grid">' +
-      input(k+"_min","От") + input(k+"_max","До") + '</div></fieldset>').join("") +
+      input(k+"_min","От") + input(k+"_max", ["protein","carbs"].includes(k) ? "Верхний ориентир" : "До") + '</div></fieldset>').join("") +
     '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>' +
     '<label for="goal-review-time">Оценивать недобор после<input type="time" step="60" required id="goal-review-time" name="goal_review_time" ' +
     'aria-describedby="review-time-help" value="' + h(p.goal_review_time ?? defaultReviewTime) +
@@ -291,7 +296,7 @@ function chart(data) {
 function goalLegend(d, key) {
   if (!goal(d, key)) return "";
   return '<div class="goal-legend" aria-label="Цвета графика"><span class="tone-met">В норме</span>' +
-    '<span class="tone-progress">День идёт</span><span class="tone-working">Неполный день</span>' +
+    '<span class="tone-progress">День идёт</span><span class="tone-working">Стоит обратить внимание</span>' +
     '<span class="tone-over">Вне цели</span></div>';
 }
 function weekCard() {
@@ -337,11 +342,6 @@ function jobView(j) {
 }
 function entryDetails(e) {
   return `<div class="detail"><dl>${Object.keys(labels)
-    .filter(
-      (k) =>
-        ["kcal", "protein", "fat", "carbs", "sat_fat", "fiber"].includes(k) ||
-        e.nutrients[k] != null,
-    )
     .map((k) => `<dt>${labels[k]}</dt><dd>${h(amt(e, k))}</dd>`)
     .join(
       "",
@@ -364,23 +364,34 @@ function meals(d) {
       const confirmed = es.filter((e) => e.status === "confirmed"),
         known = confirmed.filter((e) => e.nutrients.kcal != null);
       let sum = known.reduce((a, e) => a + e.nutrients.kcal, 0);
-      return `<section class="card"><div class="between mealtitle"><h3>${h(m)}</h3><span class="miniText">${known.length ? fmt(sum) + (confirmed.length > known.length ? " + ?" : "") : "—"} ккал</span></div>${es.map((e) => `<details class="entryline"><summary class="foodrow"><span class="tile ${bgs[i++ % 3]}">${ic(foodIcon(e.name))}</span><div class="grow"><strong>${h(e.name)}</strong><div class="miniText">${e.local_time ? h(e.local_time) + " · " : ""}${fmt(e.quantity)} ${h(units[e.unit])} ${e.status === "assumed" ? '<span class="badge amber">предположение</span>' : ""}</div></div><span class="cal">${e.estimated?.includes("kcal") ? "≈" : ""}${fmt(e.nutrients.kcal)}</span></summary>${entryDetails(e)}</details>`).join("")}</section>`;
+      return `<section class="card"><div class="between mealtitle"><h3>${h(m)}</h3><span class="miniText">${known.length ? fmt(sum) + (confirmed.length > known.length ? " + ?" : "") : "—"} ккал</span></div>${es.map((e) => `<details class="entryline"><summary class="foodrow"><span class="tile ${bgs[i++ % 3]}">${ic(foodIcon(e.name))}</span><div class="grow"><strong>${h(e.name)}</strong><div class="miniText">${e.local_time ? h(e.local_time) + (e.calendar_day && e.calendar_day !== e.day ? " (+1 день)" : "") + " · " : ""}${fmt(e.quantity)} ${h(units[e.unit])} ${e.status === "assumed" ? '<span class="badge amber">предположение</span>' : ""}</div></div><span class="cal">${e.estimated?.includes("kcal") ? "≈" : ""}${fmt(e.nutrients.kcal)}</span></summary>${entryDetails(e)}</details>`).join("")}</section>`;
     })
     .join("");
 }
 function refNote(d) {
   return archiveNote(d);
 }
+function overnightNote() {
+  return S.date === S.profile.today && clockSnapshot().clock < "03:00" ? "До 03:00 продолжается этот день" : "";
+}
 function titleDate() {
-  return `<div class="heading"><div><h1>${S.date === S.profile.today ? "Сегодня" : "Дневник"}</h1><p class="date">${h(longDate(S.date))}</p></div><div class="datepick"><label class="sr" for="selectdate">День дневника</label><input id="selectdate" type="date" value="${h(S.date)}"></div></div>`;
+  return `<div class="heading" id="diary-heading"><div><h1>${S.date === S.profile.today ? "Сегодня" : "Дневник"}</h1><p class="date">${h(longDate(S.date))}</p><small class="miniText" id="overnight-note">${overnightNote()}</small></div><div class="datepick"><label class="sr" for="selectdate">День дневника</label><input id="selectdate" type="date" value="${h(S.date)}"></div></div>`;
+}
+function daySections(d) {
+  const assume = d.entries.filter(e => e.status === "assumed").length;
+  return `${assume ? '<p class="miniText">Предположения: ' + assume + ". Не включены в подтверждённые итоги.</p>" : ""}${refNote(d)}<div class="between sectionheading"><h2>Приёмы пищи</h2>${btn("manual", ic("plus", 17) + " Добавить", "quiet")}</div>${meals(d)}`;
+}
+function refreshHeading() {
+  const header = root.querySelector("#diary-heading");
+  if (!header) return;
+  header.querySelector("h1").textContent = S.date === S.profile.today ? "Сегодня" : "Дневник";
+  header.querySelector(".date").textContent = longDate(S.date);
+  header.querySelector("#overnight-note").textContent = overnightNote();
+  header.querySelector("input").value = S.date;
 }
 function diary() {
-  const d = S.d,
-    assume = d.entries.filter((e) => e.status === "assumed").length;
-  shell(
-    titleDate() +
-      `<div class="deck"><div class="stack">${dailyBalance(d)}${composer()}${assume ? '<p class="miniText">Предположения: ' + assume + ". Не включены в подтверждённые итоги.</p>" : ""}${refNote(d)}<div class="between sectionheading"><h2>Приёмы пищи</h2>${btn("manual", ic("plus", 17) + " Добавить", "quiet")}</div>${meals(d)}</div><aside class="stack">${shortcuts()}${weekCard()}</aside></div>`,
-  );
+  shell(titleDate() +
+    `<div class="deck"><div class="stack">${dailyBalance(S.d)}${composer()}<div class="stack" id="day-sections">${daySections(S.d)}</div></div><aside class="stack">${shortcuts()}${weekCard()}</aside></div>`);
 }
 const requiredCard = ["kcal", "protein", "fat", "carbs", "sat_fat"];
 function foodNumber(f, k, scale = 1) {
@@ -389,7 +400,7 @@ function foodNumber(f, k, scale = 1) {
 }
 function catalogQuality(f) {
   const unknown = requiredCard.filter((k) => f.nutrients[k] == null);
-  const approx = (f.estimated ?? []).filter((k) => f.nutrients[k] != null);
+  const approx = (f.estimated ?? []).filter((k) => Object.hasOwn(labels, k) && f.nutrients[k] != null);
   const details = [];
   if (f.archived) details.push("Карточка в архиве");
   if (unknown.length) details.push("Уточнить: " + unknown.map(k => labels[k].toLowerCase()).join(", "));
@@ -414,7 +425,7 @@ function catalog() {
 }
 function history() {
   shell(
-    `<div class="heading"><div><h1>История</h1><p class="date">Выбери день, чтобы посмотреть или исправить записи.</p></div></div><div class="list">${S.history.map((d) => `<button class="historyrow between" data-action="date" data-day="${h(d.day)}"><span><strong>${h(shortDate(d.day))}</strong><span class="miniText"> · ${h(d.day.slice(0, 4))} · ${d.count ? d.count + " записей" : "итог из истории"}</span></span><span>${h(nt(d, "kcal"))} ккал</span></button>`).join("") || '<p class="empty">Пока нет записанных дней.</p>'}</div>${S.cursor ? btn("morehistory", "Более ранние дни", "btn") : ""}${reviewCard()}<section class="card list"><h2>Последние запросы к Codex</h2><div class="jobs">${(S.recent || []).map((j) => `<details><summary class="between"><span class="grow">${h(j.text)}</span><span class="badge">${h(stlabel[j.state] ?? j.state)}</span></summary>${jobView(j)}</details>`).join("") || '<p class="miniText">Запросов ещё нет.</p>'}</div></section>`,
+    `<div class="heading"><div><h1>История</h1><p class="date">Выбери день, чтобы посмотреть или исправить записи.</p></div></div><div class="list">${S.history.map((d) => `<button class="historyrow between" data-action="date" data-day="${h(d.day)}"><span><strong>${h(shortDate(d.day))}</strong><span class="miniText"> · ${h(d.day.slice(0, 4))} · ${d.count ? d.count + " записей" : d.reference ? "итог из истории" : "поправка на клетчатку"}</span></span><span>${h(nt(d, "kcal"))} ккал</span></button>`).join("") || '<p class="empty">Пока нет записанных дней.</p>'}</div>${S.cursor ? btn("morehistory", "Более ранние дни", "btn") : ""}${reviewCard()}<section class="card list"><h2>Последние запросы к Codex</h2><div class="jobs">${(S.recent || []).map((j) => `<details><summary class="between"><span class="grow">${h(j.text)}</span><span class="badge">${h(stlabel[j.state] ?? j.state)}</span></summary>${jobView(j)}</details>`).join("") || '<p class="miniText">Запросов ещё нет.</p>'}</div></section>`,
   );
 }
 function reviewCard() {
@@ -448,7 +459,7 @@ function reviewCard() {
   );
 }
 const quality = (d) => {
-  if (!d.reference) return d.count ? "По записям" : "Нет записей";
+  if (!d.reference) return d.count ? "По записям" : d.fiber_adjustment?.added_grams ? "Внесена поправка на клетчатку" : "Нет записей";
   return ({final: "Итог из дневника", partial: "Неполный день", unknown: "По дневнику · полнота не подтверждена"})[d.reference.completeness ?? "unknown"];
 };
 function archiveNote(d, metric = "kcal") {
@@ -492,6 +503,7 @@ function trendDetail(d, metric) {
   return '<header><p class="eyebrow">Выбранный день</p><h2>' + h(longDate(d.day)) + '</h2></header>' +
     '<div class="trend-metric goal-surface ' + goalTone(g) + '"><span>' + h(labels[metric]) + '</span><p class="trend-reading">' +
     h(nt(d, metric)) + ' <small>' + unit(metric) + '</small></p>' + goalLine(d,metric,g) + '</div>' +
+    (metric === "fiber" && fiberText(d.fiber_adjustment) ? '<p class="miniText">' + h(fiberText(d.fiber_adjustment)) + '</p>' : '') +
     (d.reference ? archiveNote(d,metric) : '<p class="miniText">' + h(quality(d)) + '</p>') +
     '<dl class="trend-macros">' + other + '</dl>' +
     btn("date", d.count ? "Открыть записи за день →" : "Открыть день в дневнике →", "btn", idAttr("day", d.day));
@@ -527,19 +539,22 @@ function overview() {
   const approx = usable.some(([,t]) => t.estimated) ? "≈" : "";
   shell('<div class="heading"><div><h1>Обзор</h1><p class="date">' + h(shortDate(periods[0].day)) + ' – ' + h(shortDate(periods.at(-1).day)) + '</p></div><label class="datepick"><span class="sr">Конец периода</span><input id="trend-end" type="date" value="' + h(S.date) + '"></label></div>' +
     '<div class="tabs" role="group" aria-label="Период">' + [7,30,90].map(n=>btn("span",n+" дней","btn",'data-days="'+n+'" aria-pressed="'+(n===S.days)+'"')).join("")+'</div>' +
-    '<div class="deck"><section class="card trend-card"><div class="between"><h2>По дням</h2><label><span class="sr">Показатель графика</span><select id="trend-metric">' +
+    '<div class="overview-grid"><section class="card trend-detail" id="trend-detail" aria-live="polite"></section>' +
+    '<section class="card trend-card"><div class="between"><h2>По дням</h2><label><span class="sr">Показатель графика</span><select id="trend-metric">' +
     Object.entries(labels).map(([k,label])=>'<option value="'+k+'" '+(metric===k?"selected":"")+'>'+h(label)+'</option>').join("") +
-    '</select></label></div><div class="trend-stat"><span class="miniText">Среднее за день</span><strong>'+(mean==null?"—":approx+fmt(mean))+' <small>'+unit(metric)+'</small></strong></div>' +
-    '<div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+goalLegend(selected,metric)+
-    '<p class="miniText trend-hint">Нажми на столбик, чтобы увидеть день. Прочерк означает, что данных нет.</p><p class="miniText">Дней в среднем: '+usable.length+' из '+periods.length+'. Без пропусков показателя и явно неполных дней; некоторые записи могут быть приблизительными.</p></section>'+
-    '<section class="card trend-detail" id="trend-detail" aria-live="polite"></section></div>');
+    '</select></label></div><div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+
+    periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+goalLegend(selected,metric)+
+    '<p class="miniText trend-hint">Нажми на столбик, чтобы увидеть день. Прочерк означает, что данных нет.</p></section>'+
+    '<section class="card trend-stat" id="trend-average"><h2>Среднее за день</h2><strong>'+(mean==null?"—":approx+fmt(mean))+
+    ' <small>'+unit(metric)+'</small></strong><p class="miniText">'+h(labels[metric])+' · Дней с данными: '+usable.length+' из '+periods.length+
+    '. Неполные дни не включены.</p></section></div>');
   updateTrend(selected.day);
 }
 
 function settings() {
   const p = S.profile;
   shell(
-    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
+    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form>${fiberSettings(S.fiberRoutine)}<portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
 }
 // A phone may cross the configured review time while the owner is typing. Refresh only derived
@@ -569,37 +584,63 @@ function refreshGoalSurfaces() {
   }
 }
 let lastGoalPhase, goalClock;
+function busyWithDay() {
+  return modal.open || Boolean(S.draft.trim() || S.reply || ["queued","working","review","clarify"].includes(S.job?.state)) ||
+    Boolean(root.querySelector('#inputForm [type="submit"]:disabled'));
+}
 function watchGoalClock() {
   clearTimeout(goalClock);
   if (document.hidden) return;
-  const now = new Date(), cutoff = reviewMinute(S.profile), evening = localMinute(now) >= cutoff;
-  const phase = now.toDateString() + ":" + cutoff + (evening ? " evening" : " day");
-  if (lastGoalPhase !== undefined && lastGoalPhase !== phase) refreshGoalSurfaces();
-  lastGoalPhase = phase;
-  const next = new Date(now);
-  next.setHours(evening ? 24 : Math.floor(cutoff / 60), evening ? 0 : cutoff % 60, 0, 0);
-  goalClock = setTimeout(watchGoalClock, Math.max(1, next - now));
+  const now = new Date(), seen = clockSnapshot(now);
+  if (S.profile) {
+    const changedDay = S.profile.today !== seen.day;
+    const zoneChanged = S.profile.timezone !== seen.zone;
+    S.profile.timezone = seen.zone;
+    S.profile.today = seen.day;
+    if (zoneChanged) refreshFormZone(seen);
+    if (changedDay && S.followToday) S.pendingToday = true;
+    const cutoff = reviewMinute(S.profile);
+    const late = diaryMinute(localMinute(now)) >= diaryMinute(cutoff);
+    const phase = [seen.day, seen.calendar, seen.zone, cutoff, late].join("|");
+    if (S.pendingToday && S.followToday && !busyWithDay()) {
+      S.pendingToday = false; S.date = seen.day; S.requestKey = null; S.activeJobId = null; S.job = null;
+      if (S.page === "diary" || S.page === "overview")
+        show(S.page, true).catch(err => { S.pendingToday = true; toast(err.message); });
+    } else if (lastGoalPhase !== undefined && phase !== lastGoalPhase) {
+      refreshHeading();
+      refreshGoalSurfaces();
+    }
+    lastGoalPhase = phase;
+  }
+  // Also detects a zone change on an already-open device. No polling of any API:
+  // fetch the new view only when the logical day actually changes.
+  goalClock = setTimeout(watchGoalClock, 60000 - now.getSeconds()*1000 - now.getMilliseconds());
+}
+function adoptProfile(profile) {
+  const seen = clockSnapshot();
+  S.profile = {...profile, today: S.profile?.today ?? seen.day, timezone: S.profile?.timezone ?? seen.zone};
+  if (!S.date) S.date = seen.day;
+  watchGoalClock();
 }
 document.addEventListener("visibilitychange", watchGoalClock);
 window.addEventListener("focus", watchGoalClock);
 watchGoalClock();
 
-let pendingProfileWrite = null;
-async function show(page = S.page) {
+let pendingProfileWrite = null, pendingFiberWrite = null;
+async function show(page = S.page, rollover = false) {
   const seq = ++S.serial;
   S.page = page;
   clearTimeout(timer);
-  if (pendingProfileWrite) {
+  if (pendingProfileWrite || pendingFiberWrite) {
     // Navigation owns the destination. A pending save only updates the shared data.
-    await pendingProfileWrite.catch(() => {}); // The submit handler reports failures.
+    await Promise.allSettled([pendingProfileWrite, pendingFiberWrite]); // The submit handlers report failures.
     if (seq !== S.serial) return;
   }
   if (!S.profile) {
-    const profile = await api("/api/profile");
+    const [profile, routine] = await Promise.all([api("/api/profile"), api("/api/fiber/routine/start", "POST")]);
     if (seq !== S.serial) return;
-    S.profile = profile;
-    watchGoalClock();
-    S.date = profile.today;
+    adoptProfile(profile);
+    S.fiberRoutine = routine;
   }
   if (page === "diary") {
     const [d, w, f, j] = await Promise.all([
@@ -618,7 +659,12 @@ async function show(page = S.page) {
         ["queued", "working", "review", "clarify"].includes(j.items[0].state))
         ? j.items[0]
         : null;
-    diary();
+    if (rollover && root.querySelector("#day-sections")) {
+      // Preserve the actual input node, draft, focus and caret.
+      refreshHeading(); refreshGoalSurfaces();
+      root.querySelector("#day-sections").innerHTML = daySections(S.d);
+      root.querySelector("#jobarea").innerHTML = jobView(S.job);
+    } else diary();
     if (S.job && ["queued", "working"].includes(S.job.state)) poll(S.job.id);
   } else if (page === "catalog") {
     let r = await api("/api/foods?limit=60&scope=" + S.catalogScope);
@@ -646,13 +692,15 @@ async function show(page = S.page) {
     S.week = r.items;
     overview();
   } else {
-    const profile = await api("/api/profile");
+    const [profile, routine] = await Promise.all([api("/api/profile"), api("/api/fiber/routine/start", "POST")]);
     if (seq !== S.serial) return;
-    S.profile = profile;
+    adoptProfile(profile);
+    S.fiberRoutine = routine;
     settings();
   }
 }
-function historyDate(day) {
+function historyDate(day, follow = false) {
+  S.followToday = follow; S.pendingToday = false;
   S.activeJobId = null;
   S.date = day;
   S.reply = null;
@@ -715,10 +763,43 @@ function readQuantity(form) {
   return value;
 }
 
-function localClock() {
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: S.profile.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).format(new Date());
+function actualHint(form) {
+  const note = form.querySelector(".actual-day"), date = form.elements.day?.value, time = form.elements.local_time?.value;
+  if (!note || !date || !time || time >= "03:00") { if (note) note.textContent=""; return; }
+  const unchanged = form.id === "editForm" && edit?.day === date && edit?.local_time === time;
+  const civil = unchanged ? (edit.calendar_day || edit.day) : calendarFor(date, time);
+  note.textContent = "Фактическая дата: " + shortDate(civil);
+}
+function refreshFormZone(seen) {
+  const form = box.querySelector("#portionForm");
+  if (!form || form.dataset.zone === seen.zone) return;
+  // Untouched default follows the same real instant in the new zone. Deliberate
+  // edits keep their wall-clock text and selected day.
+  if (!form.dataset.clockEdited && form.dataset.instant) {
+    const value = clockSnapshot(new Date(form.dataset.instant), seen.zone);
+    form.elements.local_time.value = value.clock;
+    if (!form.dataset.dayEdited) form.elements.day.value = value.day;
+  }
+  form.dataset.zone = seen.zone;
+  actualHint(form);
+}
+function occurrenceFields(form, data, seen) {
+  if (form.id === "editForm" && edit.day === data.day && (edit.local_time || null) === data.local_time)
+    return {}; // Quantity/meal changes never re-date or re-zone old snapshots.
+  const civil = !data.local_time && edit && edit.day === data.day ? (edit.calendar_day ?? data.day) : calendarFor(data.day, data.local_time);
+  const zone = form.id === "editForm" ? (edit.timezone || seen.zone) : seen.zone;
+  const out = {calendar_day: civil, occurred_at: null};
+  if (form.id === "portionForm") out.timezone = zone;
+  if (data.local_time) {
+    const now = new Date();
+    const candidates = form.dataset.instant && !form.dataset.clockEdited ?
+      [new Date(form.dataset.instant), now] : [now];
+    for (const candidate of candidates) {
+      const c = clockSnapshot(candidate, zone);
+      if (c.calendar === civil && c.clock === data.local_time) { out.occurred_at = c.instant; break; }
+    }
+  }
+  return out;
 }
 
 async function pick(id) {
@@ -726,18 +807,20 @@ async function pick(id) {
   if (f.archived) { toast("Карточка в архиве."); return; }
   selected = f;
   edit = null;
-  const s = f.servings ?? [];
+  const s = f.servings ?? [], seen=clockSnapshot(), current=S.date === seen.day;
   modalOpen(
-    `<form id="portionForm" class="form"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${quantityField(f.unit, initialQuantity(f))}<div class="grid">${field("day", "День", S.date, "date", "required")}${field("local_time", "Время", localClock(), "time")}</div>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
+    `<form id="portionForm" class="form" data-zone="${h(seen.zone)}" data-instant="${current ? h(seen.instant) : ""}"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${quantityField(f.unit, initialQuantity(f))}<div class="grid">${field("day", "День дневника", S.date, "date", "required")}${field("local_time", "Время", current ? seen.clock : "", "time")}</div><small class="actual-day miniText"></small>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
   );
+  actualHint(box.querySelector("#portionForm"));
 }
 function editEntry(id) {
   edit = S.d.entries.find((e) => e.external_id === id);
   if (!edit) return;
   const e = edit;
   modalOpen(
-    `<form id="editForm" class="form"><h2>${h(e.name)}</h2>${quantityField(e.unit, e.quantity)}<div class="grid">${field("day", "День", e.day, "date", "required")}${field("local_time", "Время", e.local_time ?? "", "time")}</div>${mealField(e.meal)}<label><span><input type="checkbox" name="assumed" ${e.status === "assumed" ? "checked" : ""}> Предположение</span></label><label>Заметка<textarea name="note">${h(e.note)}</textarea></label>${formend("Сохранить", btn("removeentry", "Удалить", "danger"))}</form>`,
+    `<form id="editForm" class="form"><h2>${h(e.name)}</h2>${quantityField(e.unit, e.quantity)}<div class="grid">${field("day", "День дневника", e.day, "date", "required")}${field("local_time", "Время", e.local_time ?? "", "time")}</div><small class="actual-day miniText"></small>${mealField(e.meal)}<label><span><input type="checkbox" name="assumed" ${e.status === "assumed" ? "checked" : ""}> Предположение</span></label><label>Заметка<textarea name="note">${h(e.note)}</textarea></label>${formend("Сохранить", btn("removeentry", "Удалить", "danger"))}</form>`,
   );
+  actualHint(box.querySelector("#editForm"));
 }
 async function manual() {
   modalOpen(
@@ -851,8 +934,24 @@ async function handleAct(b) {
     window.scrollTo(0, 0);
     return;
   }
+  if (a === "editfiber") {
+    const d = S.d;
+    if (!d || d.day !== b.dataset.day) return;
+    const adj = d.fiber_adjustment;
+    const hint = adj.reason === "archive" ? "В архивном итоге капсулы могли быть учтены. Введи только недостающую прибавку." :
+      adj.reason === "recorded" ? "Псиллиум уже записан. Введи только дополнительную клетчатку сверх этой порции." :
+      "Только для выбранного дня. 0 — без прибавки.";
+    modalOpen('<form id="fiberDay" class="form" data-day="' + h(d.day) + '"><h2>Поправка на клетчатку</h2>' +
+      '<p class="miniText">' + h(longDate(d.day)) + '</p>' + fiberInput(adj.override_grams ?? adj.added_grams) +
+      '<p class="miniText">' + hint + '</p>' + formend("Сохранить", btn("resetfiber", "По умолчанию", "quiet")) + '</form>');
+    return;
+  }
+  if (a === "resetfiber") {
+    const dt = b.closest("form").dataset.day;
+    await saveDayFiber(dt, null); return;
+  }
   if (a === "pick") return pick(id);
-  if (a === "manual") return manual();
+  if (a === "manual") { watchGoalClock(); return manual(); }
   if (a === "editentry") return editEntry(id);
   if (a === "serving") {
     let el = box.querySelector("[name=quantity]");
@@ -909,6 +1008,7 @@ async function handleAct(b) {
     return;
   }
   if (a === "trendday") {
+    if (b.dataset.day !== S.profile.today) { S.followToday = false; S.pendingToday = false; }
     updateTrend(b.dataset.day, true);
     return;
   }
@@ -962,6 +1062,7 @@ async function handleAct(b) {
   }
   if (a === "clarify") {
     const j = await api("/api/commands/" + id);
+    S.followToday = false; S.pendingToday = false;
     S.date = j.day;
     S.reply = j;
     S.draft = "";
@@ -1019,6 +1120,12 @@ async function handleAct(b) {
     location.reload();
   }
 }
+root.addEventListener("click", e => {
+  if (e.target.matches("#fiberRoutine input[data-replace-amount]")) {
+    e.target.select(); e.target.removeAttribute("data-replace-amount");
+  }
+});
+root.addEventListener("input", e => { if (e.target.matches("#fiberRoutine input")) e.target.removeAttribute("data-replace-amount"); });
 root.addEventListener("click", click);
 box.addEventListener("click", click);
 // Android places the caret at the tap position, even before the initial digit.
@@ -1041,6 +1148,16 @@ async function click(e) {
     toast(err.message);
   }
 }
+async function saveDayFiber(dt, grams) {
+  const d = await api("/api/fiber/day/" + dt, "PUT", {grams});
+  modal.close();
+  if (S.page === "diary" && S.date === dt) {
+    S.d = d;
+    const balance = root.querySelector(".balance-card");
+    if (balance) balance.outerHTML = dailyBalance(d); // Preserve active draft and scroll position.
+  }
+  toast("Сохранено");
+}
 function formError(form, e) {
   const el = form.querySelector(".errorline");
   if (el) el.textContent = e.message;
@@ -1054,12 +1171,21 @@ async function submitForm(ev) {
   const submit = form.querySelector("button[type=submit],button:not([type])");
   if (submit) submit.disabled = true;
   try {
+    if (form.id === "fiberRoutine" || form.id === "fiberDay") {
+      const val = get("grams").replace(",", "."), n = Number(val);
+      if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(val) || !(n >= 0 && n <= 100)) throw Error("Введи число от 0 до 100 г.");
+      if (form.id === "fiberDay") return await saveDayFiber(form.dataset.day, n);
+      if (pendingFiberWrite) return;
+      pendingFiberWrite = api("/api/fiber/routine", "PUT", {grams:n}).then(response => { S.fiberRoutine = response; });
+      try { await pendingFiberWrite; toast("Прибавка сохранена"); } finally { pendingFiberWrite = null; }
+      return;
+    }
     if (form.id === "loginForm") {
       let r = await api("/api/login", "POST", {
         password: String(f.get("password")),
       });
       S.csrf = r.csrf;
-      S.profile = null;
+      S.profile = null; S.date = ""; S.followToday = true; S.pendingToday = false;
       return await show("diary");
     }
     if (form.id === "inputForm") {
@@ -1072,6 +1198,7 @@ async function submitForm(ev) {
       const j = await api("/api/commands", "POST", {
         text,
         day: S.date,
+        submitted_at: new Date().toISOString(),
         key: S.requestKey.key,
         reply_to: S.reply?.id ?? null,
       });
@@ -1087,14 +1214,17 @@ async function submitForm(ev) {
       return;
     }
     if (form.id === "portionForm" || form.id === "editForm") {
+      const seen = clockSnapshot();
+      if (form.id === "portionForm") refreshFormZone(seen);
       const data = {
-        day: get("day"),
-        local_time: get("local_time") || null,
+        day: form.elements.day.value,
+        local_time: form.elements.local_time.value || null,
         meal: get("meal") || "Без приёма",
         quantity: readQuantity(form),
         status: f.has("assumed") ? "assumed" : "confirmed",
         note: get("note"),
       };
+      Object.assign(data, occurrenceFields(form, data, seen));
       if (form.id === "portionForm") {
         let ek = form.dataset.entrykey;
         if (!ek) {
@@ -1113,9 +1243,11 @@ async function submitForm(ev) {
           "PUT",
           { ...data, revision: edit.revision },
         );
+      const follow = S.followToday && (data.day === S.date || (S.pendingToday && !form.dataset.dayEdited && data.day === seen.day));
+      const destination = follow && S.pendingToday ? seen.day : data.day;
       modal.close();
-      toast("Сохранено");
-      return await historyDate(data.day);
+      toast(destination !== data.day ? "Сохранено за " + shortDate(data.day) : "Сохранено");
+      return await historyDate(destination, follow);
     }
     if (form.id === "foodForm") {
       const nu = {};
@@ -1182,14 +1314,13 @@ async function submitForm(ev) {
       }
       if (pendingProfileWrite) return;
       pendingProfileWrite = api("/api/profile", "PUT", {
-        timezone: get("timezone"),
         goal_review_time: get("goal_review_time"),
         ...Object.fromEntries(goalFields.map(k => [k, get(k) === "" ? null : Number(get(k))])),
         rules: get("rules")
           .split("\n")
           .map((s) => s.trim())
           .filter(Boolean),
-      }).then(({profile}) => { S.profile = profile; watchGoalClock(); });
+      }).then(({profile}) => adoptProfile(profile));
       try {
         await pendingProfileWrite;
         toast("Сохранено");
@@ -1205,13 +1336,20 @@ async function submitForm(ev) {
     formError(form, e);
   } finally {
     if (submit && submit.isConnected) submit.disabled = false;
+    if (S.pendingToday) watchGoalClock();
   }
 }
 root.addEventListener("submit", submitForm);
 box.addEventListener("submit", submitForm);
 document.addEventListener("input", (e) => {
+  const dayForm = e.target.closest?.("#portionForm,#editForm");
+  if (dayForm && ["day","local_time"].includes(e.target.name)) {
+    dayForm.dataset[e.target.name === "day" ? "dayEdited" : "clockEdited"] = "1";
+    actualHint(dayForm);
+  }
   if (e.target.id === "phrase") {
     S.draft = e.target.value;
+    if (!S.draft && S.pendingToday) watchGoalClock();
     return;
   }
   if (e.target.id === "ingsearch") {
@@ -1260,6 +1398,7 @@ document.addEventListener("change", (e) => {
     root.querySelector("#trend-metric")?.focus({preventScroll:true});
   }
   if (e.target.id === "trend-end" && e.target.value) {
+    S.followToday = false; S.pendingToday = false;
     S.date = e.target.value;
     S.trendDay = null;
     show("overview").catch(err => toast(err.message));
@@ -1269,7 +1408,7 @@ document.addEventListener("change", (e) => {
     catSearch(document.querySelector("#searchfood").value).catch(err => toast(err.message));
   }
   if (e.target.id === "selectdate" && e.target.value)
-    historyDate(e.target.value).catch((err) => toast(err.message));
+    historyDate(e.target.value, e.target.value === S.profile?.today).catch((err) => toast(err.message));
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.matches?.(".trend-day")) {
@@ -1277,7 +1416,9 @@ document.addEventListener("keydown", (e) => {
     const index = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:S.week.length-1}[e.key];
     if (index != null) {
       e.preventDefault();
-      updateTrend(S.week[Math.max(0,Math.min(index,S.week.length-1))].day,true);
+      const chosen = S.week[Math.max(0,Math.min(index,S.week.length-1))].day;
+      if (chosen !== S.profile.today) { S.followToday = false; S.pendingToday = false; }
+      updateTrend(chosen,true);
       return;
     }
   }
@@ -1295,6 +1436,7 @@ modal.addEventListener("close", () => {
   selected = null;
   edit = null;
   recipeRows = [];
+  if (S.pendingToday) watchGoalClock();
 });
 (async () => {
   try {

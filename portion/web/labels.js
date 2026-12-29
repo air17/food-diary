@@ -8,7 +8,7 @@ export function openLabel({ modalOpen, box, modal, csrf, review }) {
     <label>Фото этикетки<input type="file" id="labelFile" accept="image/jpeg,image/png,image/webp"></label>
     <button class="quiet labelcamera" type="button" id="labelCameraButton">Снять на камеру</button><input id="labelCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden>
     <div id="labelPreview" hidden><img alt="Выбранная этикетка"><button type="button" class="quiet">Убрать фото</button></div>
-    <label>Комментарий · необязательно<textarea name="note" maxlength="1000" placeholder="Например: йогурт без сахара"></textarea></label>
+    <label>Комментарий · необязательно<textarea name="note" maxlength="1000" placeholder="Например: натуральный йогурт"></textarea></label>
     <p class="miniText">JPEG, PNG или WebP, до 12 МБ. После нажатия фото и комментарий уйдут в Codex. Сам дневник снимок не хранит.</p>
     <p class="errorline" role="alert"></p><div class="actions"><button type="button" class="quiet" data-action="close">Отмена</button><button type="submit" class="primary" disabled>Распознать</button></div></form>`);
   const form = box.querySelector("#labelPhoto"), normal = form.querySelector("#labelFile"),

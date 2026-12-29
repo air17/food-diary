@@ -70,7 +70,8 @@ class Labels(unittest.TestCase):
             out = asyncio.run(codex.run(ctx, str(fixture), timeout=5))
             draft = labels.verified(out)
             self.assertEqual(draft["nutrients"]["kcal"], 300)
-            self.assertIsNone(draft["nutrients"]["salt"])
+            self.assertNotIn("salt", draft["nutrients"])
+            self.assertNotIn("sugar", draft["nutrients"])
             self.assertIsNone(labels.verified({**out, "base_qty": None})["nutrients"]["kcal"])
             fixture.with_suffix(".mode").write_text("mcp")
             with self.assertRaisesRegex(codex.ModelError, "инструменты"):

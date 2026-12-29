@@ -3,7 +3,6 @@
 import argparse
 import os
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 import uvicorn
 
@@ -40,8 +39,8 @@ def main():
         goal_days = [
             {
                 # Today can have an incomplete imported snapshot even after new entries.
-                "day": datetime.now(UTC).date().isoformat(),
-                "nutrients": {"kcal": 1941.5, "protein": 111.5, "sat_fat": 22.5, "fiber": 23.5},
+                "day": "2031-07-01",  # Browser clock is fixed to this local date in the goal journey.
+                "nutrients": {"kcal": 1941.5, "protein": 111.5, "sat_fat": 21.1, "fiber": 23.5},
                 "completeness": "partial",
                 "estimated": ["protein", "sat_fat", "fiber"],
             },
@@ -61,6 +60,37 @@ def main():
                 "nutrients": {"kcal": 2100.1, "protein": 94.9, "sat_fat": 21.1, "fiber": 23.74},
                 "completeness": "final",
             },
+            {
+                "day": "2022-10-11",
+                "nutrients": {"kcal": 2200, "protein": 90, "sat_fat": 22, "fiber": 22.5},
+                "completeness": "final",
+            },
+            {
+                "day": "2022-10-12",
+                "nutrients": {"kcal": 2200.1, "protein": 89.99, "sat_fat": 22.01, "fiber": 22.49},
+                "completeness": "final",
+            },
+            {
+                "day": "2022-10-13",
+                "nutrients": {
+                    "kcal": 2140,
+                    "protein": 157,
+                    "fat": 80,
+                    "carbs": 300,
+                    "sat_fat": 21.3,
+                    "fiber": 32,
+                },
+                "completeness": "final",
+            },
+            *[
+                {"day": day, "nutrients": {"kcal": value}, "completeness": "final"}
+                for day, value in (
+                    ("2022-10-14", 1820),
+                    ("2022-10-15", 1819.9),
+                    ("2022-10-16", 1800),
+                    ("2022-10-17", 1799.9),
+                )
+            ],
             {
                 "day": "2022-10-04",
                 "nutrients": demo_totals,
@@ -143,7 +173,7 @@ def main():
                         "day": ctx["selected_day"],
                         "quantity": 50,
                         "meal": "Завтрак",
-                        "local_time": "08:45",
+                        "local_time": None if "ночной тест" in ctx["request"] else "08:45",
                         "status": "confirmed",
                         "note": "",
                     }

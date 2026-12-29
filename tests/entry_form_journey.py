@@ -47,7 +47,7 @@ def check_entry_form(browser, origin):
             day = "2030-07-01"
             date = page.locator("#selectdate")
             date.fill(day)
-            expect(page.get_by_role("heading", name="Дневник", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Сегодня", exact=True)).to_be_visible()
             page.get_by_role("button", name="Вручную", exact=True).tap()
             page.locator("#picksearch").fill(fruit["name"])
             page.locator("#pickerList button").filter(has_text=fruit["name"]).tap()
@@ -55,7 +55,7 @@ def check_entry_form(browser, origin):
             amount, clock = form.locator("[name=quantity]"), form.locator("[name=local_time]")
             expect(amount).to_have_value("1")
             expect(amount).to_be_focused()
-            expect(clock).to_have_value("18:07")
+            expect(clock).to_have_value("12:07")
             if captures := os.getenv("PORTION_CAPTURES"):
                 Path(captures).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(captures) / "portion-mobile-new-entry.png"))
@@ -98,7 +98,7 @@ def check_entry_form(browser, origin):
             assert (entry["quantity"], entry["local_time"], entry["timezone"]) == (
                 0.5,
                 "07:42",
-                "Europe/Madrid",
+                "America/New_York",
             )
             row.locator("summary").tap()
             row.get_by_role("button", name="Исправить", exact=True).tap()

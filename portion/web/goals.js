@@ -1,3 +1,4 @@
+import { diaryMinute } from "./diary-clock.js";
 // Judge the recorded amount, not the person. An estimate is still a usable number;
 // an unknown total (or an unresolved archive correction) is not.
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -26,27 +27,38 @@ export function assessGoal(day, key, profile, deviceMinute = localMinute()) {
   const partial = incompleteDay || missing;
   const today = day.day === profile.today;
   const future = day.day > profile.today;
-  const highlightLow = today ? deviceMinute >= reviewMinute(profile) : !future && !partial;
+  const highlightLow = today ? diaryMinute(deviceMinute) >= diaryMinute(reviewMinute(profile)) : !future && !partial;
   const qualifier = [t?.estimated && "Приблизительно", partial && "По части записей"].filter(Boolean).join(" · ");
   const info = {target, value: v, limit: high || low, qualifier, partial, within: false};
   const result = (tone, note, within = false) => ({...info, tone, note, within});
 
   if (v == null) return result("unknown", "Нет данных");
   if (t.uncertain) return result("unknown", "Нужна сверка");
-  // Allow a 5% margin relative to the nearest configured boundary, inclusively.
+  // Margins are inclusive and relative to the configured boundary. Energy has
+  // a slightly wider lower margin (9%); its upper margin is still 5%.
   // Compare scaled amounts to avoid treating 23.1 / 22, e.g., as just outside.
   const inside = (a, b) => a <= b + Number.EPSILON * 8 * Math.max(Math.abs(a), Math.abs(b));
-  const belowMargin = low > 0 && !inside(low * 95, v * 100);
+  const lowerTolerance = key === "kcal" ? 9 : 5;
+  const belowMargin = low > 0 && !inside(low * (100 - lowerTolerance), v * 100);
   const aboveMargin = high > 0 && !inside(v * 100, high * 105);
-  if (aboveMargin) return result("over", (partial ? "Уже выше на " : "Выше на ") + amount(v - high));
+  // The upper reference is informational for these nutrients, not a ceiling.
+  // Never regress a met protein/carbohydrate/fibre target because more was logged.
+  if (["protein", "carbs", "fiber"].includes(key) && high && v > high) {
+    if (missing) return result("unknown", "Не все значения учтены");
+    return result("met", "Выше ориентира на " + amount(v - high), true);
+  }
+  if (aboveMargin) {
+    const tone = inside(v * 100, high * 110) ? "working" : "over";
+    return result(tone, (partial ? "Уже выше на " : "Выше на ") + amount(v - high));
+  }
   // Known subtotals are lower bounds. A missing measurement can hide an excess;
   // it cannot undo the minimum already reached for a minimum-only goal.
   if (missing && !(low && !high && !belowMargin)) return result("unknown", "Не все значения учтены");
   if (high && v > high) return result("met", "Выше на " + amount(v - high) + " · в пределах 5%", true);
   if (low && v < low) {
-    if (!belowMargin) return result("met", "До цели " + amount(low - v) + " · в пределах 5%", true);
-    const tone = highlightLow ? "low" : today || future ? "progress" : "working";
-    return result(tone, (tone === "low" ? "Ниже цели на " : "До цели ") + amount(low - v));
+    if (!belowMargin) return result("met", "До цели " + amount(low - v) + " · в пределах " + lowerTolerance + "%", true);
+    const tone = highlightLow ? (inside(low * 90, v * 100) ? "working" : "low") : today || future ? "progress" : "working";
+    return result(tone, (highlightLow ? "Ниже цели на " : "До цели ") + amount(low - v));
   }
   // The range describes the recorded total right now; a day can still be open.
   if (low && high) return result("met", low === high ? "Точно в цель" : "В диапазоне", true);
