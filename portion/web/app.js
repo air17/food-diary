@@ -1,3 +1,4 @@
+import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
   box = document.querySelector("#modalbody");
@@ -9,6 +10,7 @@ const S = {
   d: null,
   week: [],
   foods: [],
+  catalogScope: "active",
   job: null,
   history: [],
   cursor: null,
@@ -16,6 +18,8 @@ const S = {
   requestKey: null,
   activeJobId: null,
   days: 7,
+  metric: "kcal",
+  trendDay: null,
   queries: new Map(),
   serial: 0,
   reply: null,
@@ -152,7 +156,7 @@ function brand(mob = false) {
 }
 function shell(s) {
   root.removeAttribute("aria-busy");
-  root.innerHTML = `<div class="layout"><aside class="side" aria-label="Разделы">${brand()}${navLinks()}</aside><div class="main"><div class="topbar"><span class="eyebrow">Личный дневник питания</span>${brand(true)}<span class="badge">${ic("lock", 13)}&nbsp; Только для меня</span></div>${s}</div><nav class="bottomnav" aria-label="Мобильная навигация">${navLinks()}</nav></div>`;
+  root.innerHTML = `<div class="layout"><aside class="side" aria-label="Разделы">${brand()}${navLinks()}</aside><div class="main"><div class="topbar"><span class="eyebrow">Личный дневник питания</span>${brand(true)}</div>${s}</div><nav class="bottomnav" aria-label="Мобильная навигация">${navLinks()}</nav></div>`;
 }
 let passwordEnabled = false;
 function login(code = "") {
@@ -176,21 +180,13 @@ function login(code = "") {
   root.innerHTML = `<div class="login"><div class="loginbox">${brand()}<div><h1>Твой дневник</h1><p class="muted small">Войди, чтобы добавить еду и открыть историю.</p></div><form id="loginForm" class="form"><label>Пароль<input required type="password" autocomplete="current-password" name="password" maxlength="512"></label><button class="primary" type="submit">Войти</button><p class="errorline" role="alert"></p></form></div></div>`;
 }
 function agg(d, k) {
-  if (!d) return null;
-  const t = d.confirmed?.[k];
-  if (t?.value != null) return t;
-  if (d.count === 0 && d.reference?.nutrients?.[k] != null)
-    return {
-      value: d.reference.nutrients[k],
-      estimated: d.reference.estimated?.includes(k),
-      missing: 0,
-    };
-  return null;
+  const t = d?.totals?.[k];
+  return t?.value != null ? t : null;
 }
 function nt(d, k) {
   const v = agg(d, k);
   return v
-    ? (v.estimated ? "≈" : "") + fmt(v.value) + (v.missing ? " + ?" : "")
+    ? (v.estimated ? "≈" : "") + fmt(v.value) + (v.missing ? " + ?" : v.uncertain ? " (?)" : "")
     : "—";
 }
 function amt(e, k) {
@@ -201,24 +197,77 @@ function amt(e, k) {
 }
 function totalsNote(d) {
   const found = ["kcal", "protein", "fat", "carbs", "sat_fat", "fiber"].some(
-    (k) => d.confirmed?.[k]?.missing > 0 && d.confirmed[k].value != null,
+    (k) => agg(d,k)?.missing > 0 || agg(d,k)?.uncertain,
   );
   return found
-    ? '<p class="statsnote">«+ ?» означает, что у части продуктов нет данных.</p>'
+    ? '<p class="statsnote">«+ ?» — известная часть суммы. «(?)» — итог требует сверки.</p>'
     : "";
 }
 const plate =
   '<svg class="plate" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#285342"/><circle cx="50" cy="50" r="40" fill="none" stroke="#719174"/><circle cx="50" cy="50" r="27" fill="none" stroke="#719174"/><path d="M50 50 68 14a40 40 0 0 1 17 56z" fill="#d9f785"/><path d="m18 72 12-24m-5 27 12-24m-5 27 12-24" stroke="#a4bd91" stroke-width="2"/></svg>';
+const goalFields = ["kcal_goal", "protein_min", "protein_max", "fat_min", "fat_max", "carbs_min", "carbs_max", "sat_fat_max", "fiber_min"];
+function goalBounds(metric) {
+  const p = S.profile;
+  if (metric === "kcal") return [p.kcal_goal, p.kcal_goal];
+  return [p[metric + "_min"], p[metric + "_max"]];
+}
+function goalLine(d, metric) {
+  const [low, high] = goalBounds(metric);
+  if (!(low > 0) && !(high > 0)) return ""; // An unset goal is not zero or "bad".
+  const suffix = " " + unit(metric);
+  const target = low && high
+    ? (low === high ? fmt(high) : fmt(low) + "–" + fmt(high)) + suffix
+    : low ? "от " + fmt(low) + suffix : "до " + fmt(high) + suffix;
+  const t = agg(d, metric), v = t?.value, top = high || low;
+  let kind, note;
+  if (v == null || t.missing || t.uncertain || d.reference?.completeness === "partial") {
+    kind = "unknown";
+    note = v == null ? "Нет данных" : "Данные неполные";
+  } else if (high && v > high) {
+    kind = "over";
+    note = "Выше на " + fmt(v - high) + suffix;
+  } else if (low && v < low) {
+    kind = "working";
+    note = "До цели " + fmt(low - v) + suffix;
+  } else if (t.estimated) {
+    kind = "unknown";
+    note = "Около ориентира";
+  } else if (d.reference && (d.reference.completeness ?? "unknown") === "unknown") {
+    kind = "unknown";
+    note = "Полнота дня не подтверждена";
+  } else if (!low && d.reference?.completeness !== "final") {
+    kind = "working";
+    note = "До предела " + fmt(high - v) + suffix;
+  } else {
+    kind = "met";
+    note = low && high && low !== high ? "В диапазоне" : low ? "Цель достигнута" : "В пределах";
+  }
+  if (t?.estimated) note = "Приблизительно · " + note;
+  const max = Math.max(1e-6, top);
+  const val = Math.max(0, Math.min(v ?? 0, max));
+  return '<div class="goal-line goal-' + kind + '" data-goal="' + metric + '"><progress max="' + max + '" value="' + val +
+    '" aria-label="' + h(labels[metric] + ": " + note + ". Ориентир: " + target) + '"></progress><span>' +
+    h(note) + ' <span class="goal-target">· ' + h(target) + '</span></span></div>';
+}
 function hero(d) {
-  const val = agg(d, "kcal")?.value,
-    g = S.profile.kcal_goal,
-    rem = g - (val ?? 0);
-  const partial = agg(d, "kcal")?.missing > 0;
-  return `<section class="hero" aria-label="Калории за день">${plate}<p>Энергия за день</p><p class="value"><b>${h(nt(d, "kcal"))}</b><small>ккал</small></p><progress class="progress" max="${g}" value="${Math.max(0, Math.min(val ?? 0, g))}" aria-label="Достигнутая часть дневной цели"></progress><div class="herofoot"><strong>${val == null ? "Пока без данных" : partial ? "Неполный итог" : rem >= 0 ? "Осталось " + fmt(rem) + " ккал" : "Сверх цели " + fmt(-rem) + " ккал"}</strong><span>Цель ${fmt(g)}</span></div></section>`;
+  return '<section class="hero" aria-label="Калории за день">' + plate + '<p>Энергия за день</p><p class="value"><b>' +
+    h(nt(d,"kcal")) + '</b><small>ккал</small></p>' + goalLine(d,"kcal") + '</section>';
 }
 function macros(d) {
-  return `<section class="card"><div class="stats">${["protein", "fat", "carbs"].map((k) => `<div class="stat"><div class="lbl">${labels[k]}</div><div class="n">${h(nt(d, k))} г</div></div>`).join("")}</div><p class="statsnote">${S.profile.protein_max ? "Цель по белку: " + fmt(S.profile.protein_min) + "–" + fmt(S.profile.protein_max) + " г" : "Цель по белку не задана"}</p><div class="secondary"><span>Насыщ. жиры&nbsp; ${h(nt(d, "sat_fat"))} г</span><span>Клетчатка&nbsp; ${h(nt(d, "fiber"))} г</span></div>${totalsNote(d)}</section>`;
+  return '<section class="card"><div class="nutrient-lines">' + ["protein","fat","carbs","sat_fat","fiber"].map(k =>
+    '<div class="nutrient-row"><div class="between"><span>' + labels[k] + '</span><strong>' + h(nt(d,k)) + ' г</strong></div>' + goalLine(d,k) + '</div>'
+  ).join("") + '</div>' + totalsNote(d) + '</section>';
 }
+function goalSettings(p) {
+  const input = (key, label) => '<label>' + h(label) + '<input type="number" step="any" min="0.00001" name="' +
+    key + '" placeholder="Не задано" value="' + h(p[key] ?? "") + '"></label>';
+  return '<p class="miniText">Пустое поле отключает ориентир. В дневнике останется только съеденное количество без цветной шкалы.</p>' +
+    input("kcal_goal", "Энергия, ккал") +
+    ["protein","fat","carbs"].map(k => '<fieldset class="goal-fields"><legend>' + labels[k] + ', г</legend><div class="grid">' +
+      input(k+"_min","От") + input(k+"_max","До") + '</div></fieldset>').join("") +
+    '<div class="grid">' + input("sat_fat_max","Насыщенные жиры: не более, г") + input("fiber_min","Клетчатка: не менее, г") + '</div>';
+}
+
 function chart(data) {
   let vals = data.map((d) => agg(d, "kcal")?.value ?? null),
     w = 300,
@@ -253,13 +302,13 @@ function shortcuts() {
       .map((f, i) => {
         const s = f.servings?.[0],
           qty = s?.quantity ?? f.base_qty;
-        return `<div class="quick"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><div class="grow"><strong>${h(f.name)}</strong><div class="miniText">${fmt(qty)} ${h(units[f.unit])} · ${fmt(f.nutrients.kcal == null ? null : (f.nutrients.kcal * qty) / f.base_qty)} ккал</div></div>${btn("pick", ic("plus", 18), "mini", idAttr("id", f.id) + ' aria-label="Выбрать порцию"')}</div>`;
+        return `<div class="quick"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><div class="grow"><strong>${h(f.name)}</strong><div class="miniText">${fmt(qty)} ${h(units[f.unit])} · ${foodNumber(f, "kcal", qty / f.base_qty)} ккал</div></div>${btn("pick", ic("plus", 18), "mini", idAttr("id", f.id) + ' aria-label="Выбрать порцию"')}</div>`;
       })
       .join("") || '<p class="miniText">Добавь первое блюдо в каталог.</p>'
   }${btn("nav", "Открыть каталог", "plainlink", 'data-page="catalog"')}</section>`;
 }
 function composer() {
-  return `<section class="card composer"><div class="between"><h2>Что добавить?</h2><span class="pill">Codex</span></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="Например: кофе и четыре сырника. Или: сколько белка осталось?">${h(S.draft)}</textarea><div class="between">${btn("manual", "Вручную", "quiet")}<button class="primary" type="submit">${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
+  return `<section class="card composer"><div class="between"><h2>Что добавить?</h2><span class="pill">Codex</span></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="Например: кофе и четыре сырника. Или: сколько белка осталось?">${h(S.draft)}</textarea><div class="between"><div class="row">${btn("manual", "Вручную", "quiet")}${btn("labelphoto", "Фото этикетки", "quiet")}</div><button class="primary" type="submit">${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
 }
 const stlabel = {
   queued: "В очереди",
@@ -318,9 +367,7 @@ function meals(d) {
     .join("");
 }
 function refNote(d) {
-  return d.reference
-    ? `<div class="ref"><strong>Сохранённый итог из истории: ${fmt(d.reference.nutrients.kcal)} ккал</strong><p class="miniText">${d.count ? "Показан для сверки и не прибавляется к записям." : "Отдельных записей за этот день пока нет."}</p></div>`
-    : "";
+  return archiveNote(d);
 }
 function titleDate() {
   return `<div class="heading"><div><h1>${S.date === S.profile.today ? "Сегодня" : "Дневник"}</h1><p class="date">${h(longDate(S.date))}</p></div><div class="datepick"><label class="sr" for="selectdate">День дневника</label><input id="selectdate" type="date" value="${h(S.date)}"></div></div>`;
@@ -333,19 +380,34 @@ function diary() {
       `<div class="deck"><div class="stack">${composer()}${hero(d)}${macros(d)}${assume ? '<p class="miniText">Предположения: ' + assume + ". Не включены в подтверждённые итоги.</p>" : ""}${refNote(d)}<div class="between sectionheading"><h2>Приёмы пищи</h2>${btn("manual", ic("plus", 17) + " Добавить", "quiet")}</div>${meals(d)}</div><aside class="stack">${shortcuts()}${weekCard()}<details class="card"><summary>Как работает ввод</summary><p class="miniText">Твой сервер отправляет введённый текст, правила и релевантные порции в Codex, который использует твою подписку ChatGPT. Приложение само проверяет и сохраняет строки. Новые оценки и исправления сначала показываются тебе.</p></details></aside></div>`,
   );
 }
+const requiredCard = ["kcal", "protein", "fat", "carbs", "sat_fat"];
+function foodNumber(f, k, scale = 1) {
+  const v = f.nutrients[k];
+  return v == null ? "—" : (f.estimated?.includes(k) ? "≈" : "") + fmt(v * scale);
+}
+function catalogQuality(f) {
+  const unknown = requiredCard.filter((k) => f.nutrients[k] == null);
+  const approx = (f.estimated ?? []).filter((k) => f.nutrients[k] != null);
+  const details = [];
+  if (f.archived) details.push("Карточка в архиве");
+  if (unknown.length) details.push("Уточнить: " + unknown.map(k => labels[k].toLowerCase()).join(", "));
+  if (approx.length) details.push("Оценка: " + approx.map(k => labels[k].toLowerCase()).join(", "));
+  return details.length ? '<p class="miniText">' + h(details.join(" · ")) + '</p>' : "";
+}
 function listFoods(items) {
   return (
     items
       .map((f, i) => {
-        const n = f.nutrients;
-        return `<article class="card catalog-card"><div class="row"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><h2 class="grow">${h(f.name)}</h2></div><p class="miniText">За ${fmt(f.base_qty)} ${h(units[f.unit])} · ${fmt(n.kcal)} ккал</p><div class="secondary"><span>Б ${fmt(n.protein)}</span><span>Ж ${fmt(n.fat)}</span><span>У ${fmt(n.carbs)}</span></div><div class="row">${btn("pick", "Добавить порцию", "btn", idAttr("id", f.id))}${btn("foodsettings", ic("edit", 17), "quiet", idAttr("id", f.id) + ' aria-label="Изменить карточку"')}</div></article>`;
+        const numbers = Object.keys(labels)
+          .map(k => `<dt>${h(labels[k])}</dt><dd>${foodNumber(f,k)}${f.nutrients[k] == null ? "" : " " + unit(k)}</dd>`).join("");
+        return `<article class="card catalog-card"><div class="row"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><h2 class="grow">${h(f.name)}</h2></div><p class="miniText">За ${fmt(f.base_qty)} ${h(units[f.unit])} · ${foodNumber(f, "kcal")} ккал</p><div class="secondary"><span>Б ${foodNumber(f,"protein")}</span><span>Ж ${foodNumber(f,"fat")}</span><span>У ${foodNumber(f,"carbs")}</span><span>НЖ ${foodNumber(f,"sat_fat")}</span></div>${catalogQuality(f)}<details class="catalog-details"><summary>Все показатели</summary><div class="detail"><dl>${numbers}</dl></div></details><div class="row">${f.archived ? "" : btn("pick", "Добавить порцию", "btn", idAttr("id", f.id))}${btn("foodsettings", f.archived ? "Уточнить карточку" : ic("edit", 17), "quiet", idAttr("id", f.id) + ' aria-label="Изменить карточку"')}</div></article>`;
       })
       .join("") || '<div class="empty">Ничего не найдено.</div>'
   );
 }
 function catalog() {
   shell(
-    `<div class="heading"><div><h1>Каталог</h1><p class="date">Знакомые продукты, блюда и порции</p></div></div><div class="catalog-tools"><label class="sr" for="searchfood">Найти продукт</label><input class="search" id="searchfood" type="search" placeholder="Название или синоним">${btn("newfood", ic("plus", 16) + " Новый продукт", "primary")}${btn("recipe", "Составить блюдо", "btn")}</div><div class="gridcards" id="foodlist">${listFoods(S.foods)}</div><div id="foodmore"></div>`,
+    `<div class="heading"><div><h1>Каталог</h1><p class="date">Знакомые продукты, блюда и порции</p></div></div><div class="catalog-tools"><label class="sr" for="searchfood">Найти продукт</label><input class="search" id="searchfood" type="search" placeholder="Название или синоним"><label>Показать<select id="catalogscope">${[["active","В каталоге"],["review","Требуют уточнения"],["archived","В архиве"]].map(([v,n]) => `<option value="${v}" ${S.catalogScope === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>${btn("newfood", ic("plus", 16) + " Новый продукт", "primary")}${btn("recipe", "Составить блюдо", "btn")}</div><div class="gridcards" id="foodlist">${listFoods(S.foods)}</div><div id="foodmore"></div>`,
   );
 }
 function history() {
@@ -383,21 +445,89 @@ function reviewCard() {
     "</details>"
   );
 }
-function overview() {
-  let ds = S.week.filter((d) => agg(d, "kcal") != null);
-  let protein = S.week.filter((d) => agg(d, "protein") != null);
-  const mean = (arr, k) =>
-    arr.length
-      ? arr.reduce((a, d) => a + agg(d, k).value, 0) / arr.length
-      : null;
-  shell(
-    `<div class="heading"><div><h1>Обзор</h1><p class="date">До ${h(shortDate(S.date))} включительно</p></div></div><div class="tabs">${[7, 30].map((n) => btn("span", n + " дней", "btn", `data-days="${n}" aria-pressed="${S.days === n}"`)).join("")}</div><div class="deck"><section class="card"><h2>Энергия по дням</h2>${chart(S.week)}<p class="miniText">Нет записи ≠ ноль. Средние считаются только по дням с данными; неполные дни могут влиять на результат.</p></section><section class="card"><h2>Среднее за день</h2><div class="list"><div class="between"><span>Калории</span><strong>${fmt(mean(ds, "kcal"))} ккал</strong></div><div class="between"><span>Белок</span><strong>${fmt(mean(protein, "protein"))} г</strong></div><p class="miniText">Дней с калориями: ${ds.length} из ${S.week.length}</p></div></section></div>`,
-  );
+const quality = (d) => {
+  if (!d.reference) return d.count ? "По записям" : "Нет записей";
+  return ({final: "Итог из дневника", partial: "Неполный день", unknown: "По дневнику · полнота не подтверждена"})[d.reference.completeness ?? "unknown"];
+};
+function archiveNote(d, metric = "kcal") {
+  if (!d.reference) return "";
+  const a = d.reference.nutrients[metric], t = agg(d, metric);
+  const items = d.confirmed?.[metric];
+  const val = (n, approx) => (approx ? "≈" : "") + fmt(n) + " " + unit(metric);
+  let lines = [];
+  if (a != null) {
+    lines.push("В исходном дневнике: " + val(a, d.reference.estimated?.includes(metric)) + ".");
+    if (t?.source === "archive" && t.adjustment)
+      lines.push("Изменения после переноса: " + (t.adjustment > 0 ? "+" : "") + val(t.adjustment, false) + ".");
+  }
+  if (items?.value != null)
+    lines.push("По отдельным записям: " + val(items.value, items.estimated) + (items.missing ? " (не все значения известны)." : "."));
+  else lines.push("Подробных значений по продуктам нет.");
+  if (t?.uncertain)
+    lines.push("Эту сумму нужно сверить: по сохранившимся записям часть значений не восстановить.");
+  return '<div class="ref"><strong>' + h(quality(d)) + '</strong><p class="miniText">' + h(lines.join(" ")) + '</p></div>';
 }
+function trendBar(d, max, selected, metric) {
+  const t = agg(d, metric), value = t?.value;
+  const height = value == null ? 0 : Math.max(2, 88 * value / max);
+  const uncertain = t?.missing || t?.uncertain || d.reference?.completeness === "partial";
+  const tip = shortDate(d.day) + ": " + (value == null ? "нет данных" : nt(d, metric) + " " + unit(metric));
+  return '<button type="button" class="trend-day" data-action="trendday" data-day="' + d.day + '" aria-pressed="' + selected + '" tabindex="' + (selected ? 0 : -1) + '" aria-label="' + h(tip) + '">' +
+    '<svg viewBox="0 0 24 96" preserveAspectRatio="none" aria-hidden="true">' +
+    (height ? '<rect class="' + (uncertain ? "bar-uncertain" : "bar-value") + '" x="2" width="20" rx="3" height="' + height + '" y="' + (94 - height) + '"/>' : '<path d="M7 92H17" class="bar-absent"/>') +
+    '</svg><span>' + d.day.slice(8) + '</span></button>';
+}
+function trendDetail(d, metric) {
+  return '<div class="between"><div><p class="eyebrow">Выбранный день</p><h2>' + h(longDate(d.day)) + '</h2></div></div>' +
+    '<p class="trend-reading">' + h(nt(d, metric)) + ' <small>' + unit(metric) + '</small></p>' + goalLine(d,metric) +
+    '<p class="miniText">' + h(labels[metric]) + (d.reference ? "" : " · " + h(quality(d))) + '</p>' + archiveNote(d, metric) +
+    '<dl class="trend-macros">' + Object.keys(labels).filter(k => k !== metric && (agg(d, k)?.value != null)).map(k => '<div><dt>' + labels[k] + '</dt><dd>' + h(nt(d, k)) + ' ' + unit(k) + '</dd></div>').join("") + '</dl>' +
+    btn("date", d.count ? "Открыть записи за день →" : "Открыть день в дневнике →", "btn", idAttr("day", d.day));
+}
+function updateTrend(date, focus = false) {
+  const d = S.week.find(day => day.day === date);
+  if (!d) return;
+  S.trendDay = date;
+  for (const b of root.querySelectorAll(".trend-day")) {
+    const active = b.dataset.day === date;
+    b.setAttribute("aria-pressed", String(active));
+    b.tabIndex = active ? 0 : -1;
+    if (active) {
+      // Only scroll the chart; don't pull the page away from its heading or detail panel.
+      const rail = b.parentElement, left = b.offsetLeft;
+      if (left < rail.scrollLeft) rail.scrollLeft = left;
+      if (left + b.offsetWidth > rail.scrollLeft + rail.clientWidth)
+        rail.scrollLeft = left + b.offsetWidth - rail.clientWidth;
+      if (focus) b.focus({preventScroll: true});
+    }
+  }
+  document.querySelector("#trend-detail").innerHTML = trendDetail(d, S.metric);
+}
+function overview() {
+  const metric = S.metric, periods = S.week;
+  const selected = periods.find(x => x.day === S.trendDay) ??
+        [...periods].reverse().find(x => agg(x, metric)?.value != null) ?? periods.at(-1);
+  if (!selected) return;
+  const max = Math.max(1, ...periods.map(x => agg(x, metric)?.value ?? 0));
+  const usable = periods.map(x => [x, agg(x, metric)])
+    .filter(([d,t]) => t?.value != null && !t.missing && !t.uncertain && d.reference?.completeness !== "partial");
+  const mean = usable.length ? usable.reduce((a,[,t])=>a+t.value,0)/usable.length : null;
+  const approx = usable.some(([,t]) => t.estimated) ? "≈" : "";
+  shell('<div class="heading"><div><h1>Обзор</h1><p class="date">' + h(shortDate(periods[0].day)) + ' – ' + h(shortDate(periods.at(-1).day)) + '</p></div><label class="datepick"><span class="sr">Конец периода</span><input id="trend-end" type="date" value="' + h(S.date) + '"></label></div>' +
+    '<div class="tabs" role="group" aria-label="Период">' + [7,30,90].map(n=>btn("span",n+" дней","btn",'data-days="'+n+'" aria-pressed="'+(n===S.days)+'"')).join("")+'</div>' +
+    '<div class="deck"><section class="card trend-card"><div class="between"><h2>По дням</h2><label><span class="sr">Показатель графика</span><select id="trend-metric">' +
+    Object.entries(labels).map(([k,label])=>'<option value="'+k+'" '+(metric===k?"selected":"")+'>'+h(label)+'</option>').join("") +
+    '</select></label></div><div class="trend-stat"><span class="miniText">Среднее за день</span><strong>'+(mean==null?"—":approx+fmt(mean))+' <small>'+unit(metric)+'</small></strong></div>' +
+    '<div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+
+    '<p class="miniText trend-hint">Нажми на столбик, чтобы увидеть день. Прочерк означает, что данных нет.</p><p class="miniText">Дней в среднем: '+usable.length+' из '+periods.length+'. Без пропусков показателя и явно неполных дней; некоторые записи могут быть приблизительными.</p></section>'+
+    '<section class="card trend-detail" id="trend-detail" aria-live="polite"></section></div>');
+  updateTrend(selected.day);
+}
+
 function settings() {
   const p = S.profile;
   shell(
-    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2><label>Калории, ккал<input name="kcal_goal" type="number" step=".1" min="1" required value="${p.kcal_goal}"></label><div class="grid"><label>Белок от, г<input name="protein_min" type="number" step=".1" min="0" required value="${p.protein_min}"></label><label>Белок до, г<input name="protein_max" type="number" step=".1" min="0" required value="${p.protein_max}"></label></div><label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary">Сохранить</button></div></form><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
+    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Часовой пояс<input name="timezone" required value="${h(p.timezone)}"></label><label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
 }
 async function show(page = S.page) {
@@ -428,7 +558,7 @@ async function show(page = S.page) {
     diary();
     if (S.job && ["queued", "working"].includes(S.job.state)) poll(S.job.id);
   } else if (page === "catalog") {
-    let r = await api("/api/foods?limit=60");
+    let r = await api("/api/foods?limit=60&scope=" + S.catalogScope);
     if (seq !== S.serial) return;
     S.foods = r.items;
     S.catOffset = r.items.length;
@@ -501,11 +631,12 @@ function mealField(v = "") {
 }
 async function pick(id) {
   let f = await api("/api/food/" + encodeURIComponent(id));
+  if (f.archived) { toast("Карточка в архиве."); return; }
   selected = f;
   edit = null;
   const s = f.servings ?? [];
   modalOpen(
-    `<form id="portionForm" class="form"><h2>${h(f.name)}</h2><p class="miniText">${fmt(f.nutrients.kcal)} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${field("quantity", "Количество, " + units[f.unit], s[0]?.quantity ?? f.base_qty, "number", 'min="0.001" step="any" required')}<div class="grid">${field("day", "День", S.date, "date", "required")}${field("local_time", "Время · необязательно", "", "time")}</div>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
+    `<form id="portionForm" class="form"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${field("quantity", "Количество, " + units[f.unit], s[0]?.quantity ?? f.base_qty, "number", 'min="0.001" step="any" required')}<div class="grid">${field("day", "День", S.date, "date", "required")}${field("local_time", "Время · необязательно", "", "time")}</div>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
   );
 }
 function editEntry(id) {
@@ -532,7 +663,7 @@ async function pickerSearch(q) {
     r.items
       .map(
         (f) =>
-          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span>${h(f.name)}</span><small>${fmt(f.nutrients.kcal)} ккал / ${fmt(f.base_qty)} ${units[f.unit]}</small></button>`,
+          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span>${h(f.name)}</span><small>${foodNumber(f, "kcal")} ккал / ${fmt(f.base_qty)} ${units[f.unit]}</small></button>`,
       )
       .join("") ||
     '<p class="miniText">Продукт не найден. Можно создать карточку ниже.</p>';
@@ -547,7 +678,7 @@ async function catSearch(q, more = false) {
   const gen = ++searchGeneration,
     offset = more ? S.catOffset : 0;
   const r = await api(
-    "/api/foods?limit=60&offset=" + offset + "&q=" + encodeURIComponent(q),
+    "/api/foods?limit=60&offset=" + offset + "&scope=" + S.catalogScope + "&q=" + encodeURIComponent(q),
   );
   if (gen !== searchGeneration || S.page !== "catalog") return;
   S.foods = more ? S.foods.concat(r.items) : r.items;
@@ -556,8 +687,8 @@ async function catSearch(q, more = false) {
   document.querySelector("#foodlist").innerHTML = listFoods(S.foods);
   catMore();
 }
-function foodForm(f = null) {
-  selected = f;
+function foodForm(f = null, draft = false) {
+  selected = draft ? null : f;
   const unitOpts = Object.entries(units)
     .map(
       ([v, n]) =>
@@ -565,7 +696,7 @@ function foodForm(f = null) {
     )
     .join("");
   modalOpen(
-    `<form id="foodForm" class="form"><h2>${f ? "Карточка продукта" : "Новый продукт"}</h2>${field("name", "Название", f?.name ?? "", "text", 'required maxlength="180"')}<div class="grid">${field("base_qty", "Значения за", f?.base_qty ?? 100, "number", 'step="any" min="0.001" required')}<label>Единица<select name="unit">${unitOpts}</select></label></div><div class="grid">${Object.keys(
+    `<form id="foodForm" class="form"><h2>${draft ? "Проверь данные с этикетки" : f ? "Карточка продукта" : "Новый продукт"}</h2>${draft ? '<p class="miniText">Это черновик. Сверь значения и основу расчёта перед сохранением. ' + h(f.message ?? "") + '</p>' : !f ? btn("labelphoto", "Заполнить по фото этикетки", "btn") : ""}${field("name", "Название", f?.name ?? "", "text", 'required maxlength="180"')}<div class="grid">${field("base_qty", "Значения за", f?.base_qty ?? (draft ? "" : 100), "number", 'step="any" min="0.001" required')}<label>Единица<select name="unit" required>${draft && !f.unit ? '<option value="">Выбери единицу</option>' : ""}${unitOpts}</select></label></div><div class="grid">${Object.keys(
       labels,
     )
       .map((k) =>
@@ -588,12 +719,12 @@ function foodForm(f = null) {
       )
       .join(
         "",
-      )}</fieldset>${field("source", "Источник", f?.source ?? "", "text", 'placeholder="Например: этикетка"')}${field("aliases", "Синонимы через запятую", f?.aliases?.join(", ") ?? "")}<label>Обычные порции, каждая с новой строки<textarea name="servings" placeholder="чашка = 250">${h((f?.servings ?? []).map((s) => s.name + " = " + s.quantity).join("\n"))}</textarea></label>${formend()}</form>`,
+      )}</fieldset><label>Состав · необязательно<textarea name="ingredients" maxlength="1800">${h(f?.ingredients ?? "")}</textarea></label>${field("source", "Источник", f?.source ?? "", "text", 'placeholder="Например: этикетка"')}${field("aliases", "Синонимы через запятую", f?.aliases?.join(", ") ?? "")}<label>Обычные порции, каждая с новой строки<textarea name="servings" placeholder="чашка = 250">${h((f?.servings ?? []).map((s) => s.name + " = " + s.quantity).join("\n"))}</textarea></label>${f ? '<label><span><input type="checkbox" name="archived" ' + (f.archived ? "checked" : "") + '> Скрыть из каталога (архив)</span></label>' : ""}${f?.archived ? '<p class="miniText">Чтобы вернуть карточку, уточни ккал, БЖУ и насыщенные жиры и сними отметку «Скрыть из каталога». Прошлые записи не изменятся.</p>' : ""}${formend()}</form>`,
   );
 }
-function openRecipe() {
+function openRecipe(ingredients) {
   recipeRows = [];
-  const opts = S.foods
+  const opts = ingredients
     .map(
       (f) =>
         `<option value="${h(f.id)}">${h(f.name)} (${units[f.unit]})</option>`,
@@ -628,6 +759,12 @@ async function handleAct(b) {
     el.value = b.dataset.qty;
     return;
   }
+  if (a === "labelphoto") {
+    openLabel({modalOpen, box, modal, csrf: S.csrf, review: draft => foodForm({
+      ...draft, source: "Этикетка · распознано по фото",
+    }, true)});
+    return;
+  }
   if (a === "newfood") {
     foodForm();
     return;
@@ -637,11 +774,12 @@ async function handleAct(b) {
     return;
   }
   if (a === "recipe") {
-    if (S.foods.length < 1) {
+    const available = (await api("/api/foods?limit=80")).items;
+    if (!available.length) {
       toast("Сначала создай карточку ингредиента.");
       return;
     }
-    openRecipe();
+    openRecipe(available);
     return;
   }
   if (a === "adding") {
@@ -669,9 +807,15 @@ async function handleAct(b) {
       .forEach((el, i) => (el.dataset.idx = i));
     return;
   }
+  if (a === "trendday") {
+    updateTrend(b.dataset.day, true);
+    return;
+  }
   if (a === "span") {
     S.days = Number(b.dataset.days);
-    return show("overview");
+    await show("overview");
+    root.querySelector('[data-action="span"][aria-pressed="true"]')?.focus({preventScroll: true});
+    return;
   }
   if (a === "reviewcheck") {
     await api(
@@ -883,8 +1027,10 @@ async function submitForm(ev) {
         unit: get("unit"),
         base_qty: Number(get("base_qty")),
         nutrients: nu,
-        estimated: f.getAll("est"),
+        estimated: f.getAll("est").filter(k => nu[k] != null),
+        archived: f.has("archived"),
         source: get("source"),
+        ingredients: get("ingredients"),
         aliases: get("aliases")
           .split(",")
           .map((s) => s.trim())
@@ -919,11 +1065,13 @@ async function submitForm(ev) {
       return await show("catalog");
     }
     if (form.id === "profile") {
+      for (const k of ["protein", "fat", "carbs"]) {
+        const low = get(k + "_min"), high = get(k + "_max");
+        if (low && high && Number(low) > Number(high)) throw Error(labels[k] + ": нижняя граница выше верхней.");
+      }
       await api("/api/profile", "PUT", {
         timezone: get("timezone"),
-        kcal_goal: Number(get("kcal_goal")),
-        protein_min: Number(get("protein_min")),
-        protein_max: Number(get("protein_max")),
+        ...Object.fromEntries(goalFields.map(k => [k, get(k) === "" ? null : Number(get(k))])),
         rules: get("rules")
           .split("\n")
           .map((s) => s.trim())
@@ -985,10 +1133,33 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.id === "trend-metric" && labels[e.target.value]) {
+    S.metric = e.target.value;
+    overview();
+    root.querySelector("#trend-metric")?.focus({preventScroll:true});
+  }
+  if (e.target.id === "trend-end" && e.target.value) {
+    S.date = e.target.value;
+    S.trendDay = null;
+    show("overview").catch(err => toast(err.message));
+  }
+  if (e.target.id === "catalogscope") {
+    S.catalogScope = e.target.value;
+    catSearch(document.querySelector("#searchfood").value).catch(err => toast(err.message));
+  }
   if (e.target.id === "selectdate" && e.target.value)
     historyDate(e.target.value).catch((err) => toast(err.message));
 });
 document.addEventListener("keydown", (e) => {
+  if (e.target.matches?.(".trend-day")) {
+    const i = S.week.findIndex(d => d.day === S.trendDay);
+    const index = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:S.week.length-1}[e.key];
+    if (index != null) {
+      e.preventDefault();
+      updateTrend(S.week[Math.max(0,Math.min(index,S.week.length-1))].day,true);
+      return;
+    }
+  }
   if (
     e.target.id === "phrase" &&
     e.key === "Enter" &&

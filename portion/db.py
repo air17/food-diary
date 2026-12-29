@@ -1,5 +1,6 @@
 """One local SQLite database. Immutable nutrient snapshots; totals are derived, never written twice."""
 
+from collections import defaultdict
 import hashlib
 import json
 import os
@@ -11,7 +12,8 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .models import NAMES, Entry, Food, Profile, Transfer
+from .totals import backfill_bases, effective, write_summary_base
+from .models import CORE_NUTRIENTS, NAMES, Entry, Food, Profile, Transfer
 
 
 def now():
@@ -62,6 +64,7 @@ CREATE TABLE IF NOT EXISTS entries(id TEXT PRIMARY KEY, day TEXT NOT NULL, food 
  rev INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS entries_day ON entries(day,removed);
 CREATE TABLE IF NOT EXISTS summaries(day TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS summary_bases(day TEXT PRIMARY KEY REFERENCES summaries(day), doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS review_flags(id TEXT PRIMARY KEY REFERENCES review(id), checked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invites(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
@@ -87,6 +90,8 @@ class Store:
                 raise RuntimeError("Database is newer than this app. Restore compatible release.")
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            c.execute("BEGIN IMMEDIATE")
+            backfill_bases(c)
             c.execute("INSERT OR IGNORE INTO meta VALUES('profile',?)", (enc(dto(Profile())),))
             c.execute("INSERT OR IGNORE INTO meta VALUES('instance',?)", (uuid4().hex,))
         os.chmod(self.path, 0o600)
@@ -133,7 +138,8 @@ class Store:
 
 
 def read_profile(c):
-    return dec(c.execute("SELECT v FROM meta WHERE k='profile'").fetchone()[0])
+    # Apply new optional-goal defaults to a v1 profile without overwriting explicit nulls.
+    return dto(Profile.model_validate_json(c.execute("SELECT v FROM meta WHERE k='profile'").fetchone()[0]))
 
 
 def getfood(c, fid):
@@ -143,19 +149,49 @@ def getfood(c, fid):
     return dec(row[0])
 
 
-def foods(c):
+def food_doc(food):
+    # v1 stores had no archive field. Preserve their exact representation/ETag when active.
+    doc = dto(food)
+    if not doc["archived"]:
+        del doc["archived"]
+    return doc
+
+
+def food_needs_review(f):
+    return bool(
+        f.get("archived")
+        or any(f["nutrients"].get(k) is None for k in CORE_NUTRIENTS)
+        or any(f["nutrients"].get(k) is not None for k in f.get("estimated", []))
+    )
+
+
+def active_food(c, fid):
+    f = getfood(c, fid)
+    if f.get("archived"):
+        raise Conflict("Карточка в архиве. Сначала уточни её и верни в каталог.")
+    return f
+
+
+def foods(c, *, include_archived=True):
+    match = "" if include_archived else "WHERE COALESCE(json_extract(doc, '$.archived'),0)=0"
     return [
         dec(r[0])
-        for r in c.execute("SELECT doc FROM foods ORDER BY json_extract(doc,'$.name') COLLATE NOCASE")
+        for r in c.execute(
+            f"SELECT doc FROM foods {match} ORDER BY json_extract(doc,'$.name') COLLATE NOCASE"
+        )
     ]
 
 
 def raw_entry(c, e):
-    f = getfood(c, e.food_id)
+    return render_entry(e, getfood(c, e.food_id), e.timezone or read_profile(c)["timezone"])
+
+
+def render_entry(e, f, timezone):
+    """Freeze a portion using its source catalog and timezone, not later edits."""
     payload = dto(e)
     payload["name"] = f["name"]
     payload["unit"] = f["unit"]
-    payload["timezone"] = e.timezone or read_profile(c)["timezone"]
+    payload["timezone"] = e.timezone or timezone
     try:
         ZoneInfo(payload["timezone"])
     except (ValueError, ZoneInfoNotFoundError) as err:
@@ -243,14 +279,20 @@ def day(c, day_key, with_entries=True):
             }
         return ans
 
-    rs = c.execute("SELECT doc FROM summaries WHERE day=?", (day_key,)).fetchone()
+    rs = c.execute(
+        "SELECT s.doc,b.doc FROM summaries s LEFT JOIN summary_bases b USING(day) WHERE day=?", (day_key,)
+    ).fetchone()
+    ref = dec(rs[0]) if rs else None
+    confirmed = total_items(True)
+    totals = effective(confirmed, rows, ref, dec(rs[1]) if rs and rs[1] else None)
     return {
         "day": day_key,
         "entries": rows if with_entries else [],
         "count": len(rows),
-        "confirmed": total_items(True),
+        "confirmed": confirmed,
+        "totals": totals,
         "assumed": total_items(False),
-        "reference": dec(rs[0]) if rs else None,
+        "reference": ref,
     }
 
 
@@ -279,14 +321,29 @@ def import_pack(store: Store, pack: Transfer, apply=False):
                 raise Conflict("Профиль отличается; сначала сверь правила и цели")
             c.execute("UPDATE meta SET v=? WHERE k='profile'", (enc(pro),))
         for f in pack.foods:
-            o = dto(f)
+            o = food_doc(f)
             ins = put_unique(c, "foods", "id", f.id, o)
             counts["foods"]["new" if ins else "same"] += 1
+        grouped = defaultdict(list)
+        summary_dates = {s.day.isoformat() for s in pack.summaries}
         for e in pack.entries:
             ins = add_entry(c, e)
             counts["entries"]["new" if ins else "same"] += 1
+            if (dt := e.day.isoformat()) in summary_dates:
+                grouped[dt].append(getentry(c, e.external_id))
         for s in pack.summaries:
-            ins = put_unique(c, "summaries", "day", s.day.isoformat(), dto(s))
+            dt = s.day.isoformat()
+            doc = dto(s)
+            baseline = doc.pop("entry_baseline")
+            if doc["completeness"] == "unknown":
+                doc.pop("completeness")  # Canonical v1 representation.
+            ins = put_unique(c, "summaries", "day", dt, doc)
+            if ins:
+                write_summary_base(c, dt, grouped[dt], supplied=baseline)
+            elif baseline:
+                prior = c.execute("SELECT doc FROM summary_bases WHERE day=?", (dt,)).fetchone()
+                if not prior or dec(prior[0]) != baseline:
+                    raise Conflict(f"Конфликт основы архивного итога: {dt}")
             counts["summaries"]["new" if ins else "same"] += 1
         for r in pack.review:
             o = dto(r)
@@ -308,7 +365,12 @@ def export_pack(c):
         "profile": read_profile(c),
         "foods": foods(c),
         "entries": entries,
-        "summaries": [dec(r[0]) for r in c.execute("SELECT doc FROM summaries ORDER BY day")],
+        "summaries": [
+            {**dec(r[0]), "entry_baseline": dec(r[1]) if r[1] else None}
+            for r in c.execute(
+                "SELECT s.doc,b.doc FROM summaries s LEFT JOIN summary_bases b USING(day) ORDER BY s.day"
+            )
+        ],
         "review": [dec(r[0]) for r in c.execute("SELECT doc FROM review ORDER BY id")],
     }
 
@@ -318,4 +380,4 @@ def key_new(prefix):
 
 
 def food_save(c, food: Food):
-    put_unique(c, "foods", "id", food.id, dto(food))
+    put_unique(c, "foods", "id", food.id, food_doc(food))

@@ -5,6 +5,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -15,12 +16,14 @@ from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
-from . import codex
+from . import codex, labels
+from .pwa import pwa_routes
 from .commands import commit, loop, safe_job, submit
 from .db import (
     Conflict,
     Missing,
     Store,
+    active_food,
     add_entry,
     audit,
     day,
@@ -29,6 +32,8 @@ from .db import (
     edit_entry,
     enc,
     export_pack,
+    food_doc,
+    food_needs_review,
     food_save,
     foods,
     getentry,
@@ -39,7 +44,19 @@ from .db import (
     series,
     tokenhash,
 )
-from .models import Command, Entry, EntryEdit, Food, Login, Model, Profile, Recipe, Nutrition, NAMES
+from .models import (
+    CORE_NUTRIENTS,
+    Command,
+    Entry,
+    EntryEdit,
+    Food,
+    Login,
+    Model,
+    Profile,
+    Recipe,
+    Nutrition,
+    NAMES,
+)
 from .db import ratio, scalar
 from .security import COOKIE, DEVICE_TTL, SESSION_TTL, RateLimit, password_ok, session_new
 from .settings import Settings
@@ -67,6 +84,9 @@ class MaxBody:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH", "DELETE"):
+            return await self.app(scope, receive, send)
+        # Auth/CSRF and a one-at-a-time gate run before buffering the larger photo route.
+        if scope["path"] == labels.PATH and scope["method"] == "POST":
             return await self.app(scope, receive, send)
         size = 0
         buf = bytearray()
@@ -99,6 +119,8 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     limiter = RateLimit()
     cookie = "__Host-" + COOKIE if cfg.origin.startswith("https:") else COOKIE
     login_lock = asyncio.Lock()
+    photo_lock = asyncio.Lock()
+    photo_limit = RateLimit()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -183,6 +205,8 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     def index():
         return FileResponse(ASSETS / "index.html")
 
+    pwa_routes(app, ASSETS)
+
     @app.get("/api/session")
     def sess(req: Request):
         with store.open() as c:
@@ -262,9 +286,14 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         return {"ok": True}
 
     @app.get("/api/foods", dependencies=private)
-    def catalog(q: str = "", limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)):
+    def catalog(
+        q: str = "",
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        scope: Literal["active", "archived", "review"] = "active",
+    ):
         with store.open() as c:
-            items = foods(c)
+            items = foods(c, include_archived=scope != "active")
             freq = {
                 x[0]: x[1]
                 for x in c.execute("SELECT food,COUNT(*) FROM entries WHERE removed=0 GROUP BY food")
@@ -273,10 +302,38 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         match = [
             {**f, "etag": tokenhash(enc(f)), "uses": freq.get(f["id"], 0)}
             for f in items
-            if q in " ".join([f["name"], *f["aliases"]]).casefold()
+            if (scope != "archived" or f.get("archived"))
+            and (scope != "review" or food_needs_review(f))
+            and q in " ".join([f["name"], *f["aliases"]]).casefold()
         ]
         match.sort(key=lambda f: (-f["uses"], f["name"].casefold()))
         return {"total": len(match), "items": match[offset : offset + limit]}
+
+    @app.post(labels.PATH, dependencies=private)
+    async def photo_draft(req: Request):
+        if req.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Ожидается изображение в формате дневника.")
+        if photo_lock.locked():
+            raise HTTPException(429, "Уже разбираю этикетку. Подожди немного.")
+        if not photo_limit.allow("owner"):
+            raise HTTPException(429, "Слишком много попыток. Попробуй через 15 минут.")
+        async with photo_lock:
+            payload = bytearray()
+            try:
+                async with asyncio.timeout(30):
+                    async for piece in req.stream():
+                        if len(payload) + len(piece) > labels.MAX_JSON:
+                            raise HTTPException(413, "Фото больше 12 МБ.")
+                        payload.extend(piece)
+                ctx = await asyncio.to_thread(labels.prepare, payload)
+                del payload
+                return labels.verified(await ask(cfg, ctx))
+            except TimeoutError as e:
+                raise HTTPException(408, "Не удалось загрузить фото вовремя.") from e
+            except labels.LabelError as e:
+                raise HTTPException(422, str(e)) from e
+            except codex.ModelError as e:
+                raise HTTPException(503, str(e)) from e
 
     @app.get("/api/food/{fid}", dependencies=private)
     def single_food(fid: str):
@@ -290,7 +347,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             vals = []
             est = set()
             for ing in data.recipe:
-                f = getfood(c, ing.food_id)
+                f = active_food(c, ing.food_id)
                 if f["id"] == data.id:
                     raise Conflict("Блюдо не может включать само себя")
                 vals.append(ratio(f["nutrients"], ing.quantity, f["base_qty"]))
@@ -329,7 +386,10 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 and c.execute("SELECT 1 FROM entries WHERE food=? LIMIT 1", (fid,)).fetchone()
             ):
                 raise Conflict("Единицу продукта с историей менять нельзя. Создай отдельную карточку.")
-            c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(dto(data.food)), fid))
+            if old.get("archived") and not data.food.archived:
+                if any(getattr(data.food.nutrients, k) is None for k in CORE_NUTRIENTS):
+                    raise Conflict("Для возврата заполни ккал, белки, жиры, углеводы и насыщенные жиры.")
+            c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(food_doc(data.food)), fid))
         return {"id": fid}
 
     @app.get("/api/days/{dt}", dependencies=private)
@@ -381,6 +441,8 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     @app.post("/api/entries", dependencies=private)
     def create_entry(e: Entry):
         with store.open(write=True) as c:
+            if not c.execute("SELECT 1 FROM entries WHERE id=?", (e.external_id,)).fetchone():
+                active_food(c, e.food_id)
             new = add_entry(c, e)
             return {"added": new, "entry": getentry(c, e.external_id)}
 

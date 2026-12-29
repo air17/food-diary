@@ -39,6 +39,32 @@ def run():
                 assert "#" not in page.url
                 page.reload()
                 expect(page.locator("#phrase")).to_be_visible()
+                # Installing the PWA must not create another copy of a trusted-device
+                # key or make authenticated exports available without the network.
+                page.wait_for_function("Boolean(navigator.serviceWorker.controller)")
+                assert page.evaluate("async () => (await fetch('/api/export')).ok")
+                assert page.evaluate("async () => (await caches.keys()).length") == 0
+                assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+                page.context.set_offline(True)
+                assert page.evaluate("async () => fetch('/api/export').then(()=>false,()=>true)")
+                offline = page.goto(origin + "/")
+                assert offline and offline.status == 503
+                expect(page.get_by_role("heading", name="Нет связи с дневником")).to_be_visible()
+                expect(page.locator("#phrase")).to_have_count(0)
+                page.context.set_offline(False)
+                page.get_by_role("link", name="Попробовать снова").click()
+                expect(page.locator("#phrase")).to_be_visible()
+                nav = page.locator(".bottomnav" if width == 390 else ".side")
+                nav.get_by_role("button", name="Настройки").click()
+                logout = page.get_by_role("button", name="Выйти", exact=True)
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                logout.click()
+                expect(logout).to_be_visible()
+                page.once("dialog", lambda dialog: dialog.accept())
+                logout.click()
+                expect(page.get_by_text("Для входа открой одноразовую ссылку", exact=False)).to_be_visible()
+                assert page.context.request.get(origin + "/api/export").status == 401
+                assert page.evaluate("async () => (await caches.keys()).length") == 0
                 page.close()
                 other = browser.new_page()
                 other.goto(link)

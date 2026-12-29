@@ -40,6 +40,22 @@ def main():
                 {
                     "version": 1,
                     "foods": [base],
+                    "entries": [
+                        {
+                            "external_id": "archive-example",
+                            "day": "2030-01-01",
+                            "food_id": "demo-oats",
+                            "quantity": 100,
+                        }
+                    ],
+                    "summaries": [
+                        {
+                            "day": "2030-01-01",
+                            "nutrients": {"kcal": 1875},
+                            "completeness": "final",
+                            "estimated": ["kcal"],
+                        }
+                    ],
                     "profile": {
                         "timezone": "UTC",
                         "kcal_goal": 2100,
@@ -53,6 +69,17 @@ def main():
         )
 
         async def mock(cfg, ctx):
+            if "_portion_label" in ctx:
+                assert ctx["image"].startswith("/9j/")
+                return {
+                    "name": "Тестовая этикетка",
+                    "base_qty": 100,
+                    "unit": "g",
+                    "nutrients": {"kcal": 235, "fat": 3.2},
+                    "estimated": ["fat"],
+                    "ingredients": "Тестовый состав",
+                    "message": "Сверь основу и цифры",
+                }
             if "сколько" in ctx["request"].lower():
                 return {
                     "mode": "answer",
