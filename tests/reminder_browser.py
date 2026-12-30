@@ -47,14 +47,19 @@ def run(origin):
             expect(section.get_by_text("Проверочное уведомление поставлено в очередь.")).to_be_visible()
             # No real vendor subscription or OS tray is available on a disposable runner.
             # Exercise the actual registered worker's event listeners and the private server.
-            page.wait_for_function(
-                "async()=>Boolean((await (await fetch('/api/reminders/current')).json()).id)", timeout=45000
-            )
-            eid = page.evaluate("async()=>(await (await fetch('/api/reminders/current')).json()).id")
+            # wait_for_function does not poll the resolved value of an async predicate.
+            for _ in range(100):
+                eid = page.evaluate("async()=>(await (await fetch('/api/reminders/current')).json()).id")
+                if eid:
+                    break
+                page.wait_for_timeout(450)
+            assert eid, "The fixture's actual scheduler did not send the test reminder"
             worker = next(w for w in ctx.service_workers if w.url == origin + "/sw.js")
             notice = worker.evaluate("""async() => {
                 let shown, complete;
-                Object.defineProperty(self.registration,"showNotification",{value:async(title,opts)=>{shown={title,...opts}}});
+                Object.defineProperty(ServiceWorkerRegistration.prototype,"showNotification",{value:async(title,opts)=>{shown={title,...opts}}});
+                const resp = await fetch("/api/reminders/current", {credentials:"same-origin"});
+                if (!resp.ok) throw Error("worker current: "+resp.status);
                 const e=new Event("push");
                 e.waitUntil=p=>complete=p; self.dispatchEvent(e); await complete; return shown;
             }""")
