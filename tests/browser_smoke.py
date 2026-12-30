@@ -62,12 +62,16 @@ def run(origin):
             form = page.locator("#portionForm")
             expect(form.locator("input[name=quantity]")).to_have_value("50")
             expect(form.locator(".portion-preview")).to_have_text("Выбрано: 50 г · 150 ккал")
-            expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute("aria-pressed", "true")
+            expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute(
+                "aria-pressed", "true"
+            )
             form.locator("input[name=quantity]").fill("")
             expect(form.locator(".portion-preview")).to_have_text("Укажи количество")
             form.locator("input[name=quantity]").fill("25")
             expect(form.locator(".portion-preview")).to_have_text("Выбрано: 25 г · 75 ккал")
-            expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute("aria-pressed", "false")
+            expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute(
+                "aria-pressed", "false"
+            )
             page.locator("#portionForm button[type=submit]").click()
             expect(page.locator(".hero .value b")).to_have_text("375")
             # Archiving only hides the reusable card; its diary entry and edits survive.
