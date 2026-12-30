@@ -21,3 +21,44 @@ self.addEventListener("fetch", (event) => {
     }
   })));
 });
+
+// The push provider receives an empty wake signal, not meals, goals or even reminder IDs.
+self.addEventListener("push", event=>event.waitUntil((async()=>{
+  let id;
+  try {
+    const r=await fetch("/api/reminders/current",{credentials:"same-origin",cache:"no-store"});
+    if(r.ok) id=(await r.json()).id;
+    if(r.status===401 || (r.ok && !id))return;
+  }catch{ /* Generic notification remains useful when the private server is offline. */ }
+  await self.registration.showNotification("Порция",{
+    body:"Время записать еду.",icon:"/pwa/icon-192.png",tag:"portion-meal-reminder",
+    data:{id:id || "current"},actions:[{action:"snooze",title:"Отложить на 30 минут"}],
+  });
+})()));
+self.addEventListener("notificationclick", event=>event.waitUntil((async()=>{
+  const id=event.notification.data?.id || "current";event.notification.close();
+  if(id!=="current" && !/^[\w-]{32}$/.test(id))return;
+  if(event.action==="snooze") {
+    try{
+      let which=id;
+      if(which==="current") which=(await (await fetch("/api/reminders/current",{cache:"no-store"})).json()).id;
+      if(!which)throw Error();
+      const session=await (await fetch("/api/session",{credentials:"same-origin",cache:"no-store"})).json();
+      if(!session.csrf)throw Error();
+      const r=await fetch("/api/reminders/"+which+"/snooze",{method:"POST",credentials:"same-origin",
+        headers:{"X-CSRF-Token":session.csrf},cache:"no-store"});
+      if(!r.ok)throw Error();
+      return;
+    }catch{
+      await self.registration.showNotification("Не удалось отложить",{
+        body:"Открой дневник и повтори при подключении к сети.",data:{id},tag:"portion-snooze-error"
+      });return;
+    }
+  }
+  // Existing window may contain an unsaved draft; never navigate it away.
+  const windows=await self.clients.matchAll({type:"window",includeUncontrolled:true});
+  for(const client of windows)if(new URL(client.url).origin===self.location.origin){
+    await client.focus();client.postMessage({type:"portion-reminder",id});return;
+  }
+  await self.clients.openWindow("/#reminder="+encodeURIComponent(id));
+})()));

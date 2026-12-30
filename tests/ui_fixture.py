@@ -274,7 +274,9 @@ def main():
             }
 
         origin = args.ui_origin or f"http://127.0.0.1:{args.port}"
-        app = make_app(Settings(Path(tmp), origin, Path(tmp) / "never.sock"), ask=mock)
+        app = make_app(
+            Settings(Path(tmp), origin, Path(tmp) / "never.sock"), ask=mock, push_sender=lambda *_: 201
+        )
         # A QA-only narrow same-origin viewport; this fixture never ships in the Ubuntu runtime.
         from fastapi.responses import HTMLResponse
 
