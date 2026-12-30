@@ -309,8 +309,7 @@ function shortcuts() {
   return `<section class="card shortcuts desktopshort"><h2>Часто добавляю</h2>${
     list
       .map((f, i) => {
-        const qty = initialQuantity(f);
-        return `<div class="quick"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><div class="grow"><strong>${h(f.name)}</strong><div class="miniText">${fmt(qty)} ${h(units[f.unit])} · ${foodNumber(f, "kcal", qty / f.base_qty)} ккал</div></div>${btn("pick", ic("plus", 18), "mini", idAttr("id", f.id) + ' aria-label="Выбрать порцию"')}</div>`;
+        return `<div class="quick"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><div class="grow"><strong>${h(f.name)}</strong><div class="miniText">${portionSummary(f)}</div></div>${btn("pick", ic("plus", 18), "mini", idAttr("id", f.id) + ' aria-label="Выбрать порцию"')}</div>`;
       })
       .join("") || '<p class="miniText">Добавь первое блюдо в каталог.</p>'
   }${btn("nav", "Открыть каталог", "plainlink", 'data-page="catalog"')}</section>`;
@@ -412,9 +411,10 @@ function listFoods(items) {
   return (
     items
       .map((f, i) => {
+        const qty = initialQuantity(f), scale = qty / f.base_qty;
         const numbers = Object.keys(labels)
           .map(k => `<dt>${h(labels[k])}</dt><dd>${foodNumber(f,k)}${f.nutrients[k] == null ? "" : " " + unit(k)}</dd>`).join("");
-        return `<article class="card catalog-card"><div class="row"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><h2 class="grow">${h(f.name)}</h2></div><p class="miniText">За ${fmt(f.base_qty)} ${h(units[f.unit])} · ${foodNumber(f, "kcal")} ккал</p><div class="secondary"><span>Б ${foodNumber(f,"protein")}</span><span>Ж ${foodNumber(f,"fat")}</span><span>У ${foodNumber(f,"carbs")}</span><span>НЖ ${foodNumber(f,"sat_fat")}</span></div>${catalogQuality(f)}<details class="catalog-details"><summary>Все показатели</summary><div class="detail"><dl>${numbers}</dl></div></details><div class="row">${f.archived ? "" : btn("pick", "Добавить порцию", "btn", idAttr("id", f.id))}${btn("foodsettings", f.archived ? "Уточнить карточку" : ic("edit", 17), "quiet", idAttr("id", f.id) + ' aria-label="Изменить карточку"')}</div></article>`;
+        return `<article class="card catalog-card"><div class="row"><span class="tile ${bgs[i % 3]}">${ic(foodIcon(f.name))}</span><h2 class="grow">${h(f.name)}</h2></div><p class="catalog-portion">${portionSummary(f)}</p>${otherPortions(f)}<div class="secondary"><span>Б ${foodNumber(f,"protein",scale)}</span><span>Ж ${foodNumber(f,"fat",scale)}</span><span>У ${foodNumber(f,"carbs",scale)}</span><span>НЖ ${foodNumber(f,"sat_fat",scale)}</span></div>${catalogQuality(f)}<details class="catalog-details"><summary>Все показатели за ${fmt(f.base_qty)} ${h(units[f.unit])}</summary><div class="detail"><dl>${numbers}</dl></div></details><div class="row">${f.archived ? "" : btn("pick", "Добавить порцию", "btn", idAttr("id", f.id))}${btn("foodsettings", f.archived ? "Уточнить карточку" : ic("edit", 17), "quiet", idAttr("id", f.id) + ' aria-label="Изменить карточку"')}</div></article>`;
       })
       .join("") || '<div class="empty">Ничего не найдено.</div>'
   );
@@ -645,7 +645,7 @@ window.addEventListener("focus", watchGoalClock);
 watchGoalClock();
 
 const planner=makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTone,shortDate,longDate,
-  field:(...args)=>field(...args),quantityField:(...args)=>quantityField(...args),readQuantity,formend:(...args)=>formend(...args),
+  field:(...args)=>field(...args),quantityField:(...args)=>quantityField(...args),portionFields,portionSummary,readQuantity,formend:(...args)=>formend(...args),
   modalOpen,box,modal,shell,btn,key,active:()=>S.page==="planner" && !!S.csrf,toast});
 let pendingProfileWrite = null, pendingFiberWrite = null;
 async function show(page = S.page, rollover = false) {
@@ -758,7 +758,67 @@ function mealField(v = "") {
 }
 // A nutrition basis and a saved serving describe different things. Previous
 // multi-piece portions remain available as shortcuts, never an implicit order.
-const initialQuantity = (f) => (f.unit === "pc" ? 1 : f.base_qty);
+function initialQuantity(f) {
+  // A piece always starts at one, even if a past meal contained several.
+  if (f.unit === "pc") return 1;
+  const saved = f.servings ?? [];
+  if (saved.length === 1) return saved[0].quantity;
+  // Respect an explicitly named normal portion and retain a matching
+  // nutrition basis, otherwise use the first saved option in catalog order.
+  return saved.find(s => /обычн|стандартн/i.test(s.name))?.quantity ??
+    saved.find(s => s.quantity === f.base_qty)?.quantity ??
+    saved[0]?.quantity ?? f.base_qty;
+}
+function amountText(f, quantity) {
+  return fmt(quantity) + " " + units[f.unit];
+}
+function portionSummary(f) {
+  const qty = initialQuantity(f);
+  const known = f.unit === "pc" || (f.servings ?? []).some(s => s.quantity === qty);
+  return (known ? "Порция: " : "За ") + h(amountText(f, qty)) + " · " +
+    foodNumber(f,"kcal",qty / f.base_qty) + " ккал";
+}
+function otherPortions(f) {
+  const qty = initialQuantity(f);
+  const opts = [...new Set((f.servings ?? []).map(s => s.quantity))].filter(n => n !== qty);
+  return opts.length ? '<p class="miniText portion-other">Другие порции: ' +
+    h(opts.slice(0,3).map(n => amountText(f,n)).join(" · ")) +
+    (opts.length > 3 ? " и ещё " + (opts.length - 3) : "") + '</p>' : "";
+}
+function servingName(f, s) {
+  const amount = amountText(f, s.quantity);
+  // Imported labels often consist only of the quantity; avoid showing it twice.
+  const norm = v => v.replace(/\s/g,"").replace(",",".").replace(/\.$/,"").toLowerCase();
+  return norm(s.name) === norm(amount) ? amount : s.name + " · " + amount;
+}
+function portionFields(f) {
+  const qty = initialQuantity(f), saved = f.servings ?? [];
+  const options = saved.length ? '<div class="portion-options"><span class="miniText">Сохранённые порции</span><div class="row">' +
+    saved.map(s => btn("serving", h(servingName(f,s)), "btn serving-choice",
+      idAttr("qty",s.quantity) + ' aria-pressed="' + (s.quantity === qty) + '"')).join("") +
+    '</div></div>' : "";
+  return '<p class="portion-reference miniText">На ' + h(amountText(f,f.base_qty)) + ' · ' +
+    foodNumber(f,"kcal") + ' ккал</p>' + options + quantityField(f.unit,qty) +
+    '<output class="portion-preview" aria-live="polite" data-base="' + h(f.base_qty) +
+    '" data-kcal="' + h(f.nutrients.kcal ?? "") + '" data-approx="' + (f.estimated?.includes("kcal") ?? false) +
+    '" data-unit="' + h(f.unit) + '">Выбрано: ' + h(amountText(f,qty)) + ' · ' +
+    foodNumber(f,"kcal",qty/f.base_qty) + ' ккал</output>';
+}
+function validQuantity(raw) {
+  const value = Number(raw);
+  return /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(raw) && value > 0 && value <= 999999 ? value : null;
+}
+function refreshPortionPreview(form) {
+  const preview = form?.querySelector(".portion-preview");
+  if (!preview) return;
+  const qty = validQuantity(form.elements.quantity.value.trim().replace(",","."));
+  for (const b of form.querySelectorAll(".serving-choice"))
+    b.setAttribute("aria-pressed", String(qty !== null && Number(b.dataset.qty) === qty));
+  if (qty === null) { preview.textContent = "Укажи количество"; return; }
+  const kcal = preview.dataset.kcal === "" ? "—" :
+    (preview.dataset.approx === "true" ? "≈" : "") + fmt(Number(preview.dataset.kcal)*qty/Number(preview.dataset.base));
+  preview.textContent = "Выбрано: " + fmt(qty) + " " + units[preview.dataset.unit] + " · " + kcal + " ккал";
+}
 const quantityField = (unitCode, qty) =>
   field("quantity", "Количество, " + units[unitCode], qty, "text",
     'inputmode="decimal" dir="ltr" autocomplete="off" data-replace-amount required');
@@ -766,8 +826,8 @@ const quantityField = (unitCode, qty) =>
 function readQuantity(form) {
   const input = form.elements.quantity;
   const raw = input.value.trim().replace(",", ".");
-  const value = Number(raw);
-  if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(raw) || !(value > 0 && value <= 999999)) {
+  const value = validQuantity(raw);
+  if (value === null) {
     input.focus();
     throw Error("Введи количество больше нуля и не больше 999 999. Можно дробное, например 0,5.");
   }
@@ -818,9 +878,9 @@ async function pick(id) {
   if (f.archived) { toast("Карточка в архиве."); return; }
   selected = f;
   edit = null;
-  const s = f.servings ?? [], seen=clockSnapshot(), current=S.date === seen.day;
+  const seen=clockSnapshot(), current=S.date === seen.day;
   modalOpen(
-    `<form id="portionForm" class="form" data-zone="${h(seen.zone)}" data-instant="${current ? h(seen.instant) : ""}"><h2>${h(f.name)}</h2><p class="miniText">${foodNumber(f, "kcal")} ккал за ${fmt(f.base_qty)} ${units[f.unit]}</p>${s.length ? '<div class="row">' + s.map((v) => btn("serving", h(v.name), "btn", idAttr("qty", v.quantity))).join("") + "</div>" : ""}${quantityField(f.unit, initialQuantity(f))}<div class="grid">${field("day", "День дневника", S.date, "date", "required")}${field("local_time", "Время", current ? seen.clock : "", "time")}</div><small class="actual-day miniText"></small>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
+    `<form id="portionForm" class="form" data-zone="${h(seen.zone)}" data-instant="${current ? h(seen.instant) : ""}"><h2>${h(f.name)}</h2>${portionFields(f)}<div class="grid">${field("day", "День дневника", S.date, "date", "required")}${field("local_time", "Время", current ? seen.clock : "", "time")}</div><small class="actual-day miniText"></small>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
   );
   actualHint(box.querySelector("#portionForm"));
 }
@@ -849,7 +909,7 @@ async function pickerSearch(q) {
     r.items
       .map(
         (f) =>
-          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span>${h(f.name)}</span><small>${foodNumber(f, "kcal")} ккал / ${fmt(f.base_qty)} ${units[f.unit]}</small></button>`,
+          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span class="portion-picker-name">${h(f.name)}<small class="miniText">${portionSummary(f)}</small></span></button>`,
       )
       .join("") ||
     '<p class="miniText">Продукт не найден. Можно создать карточку ниже.</p>';
@@ -971,9 +1031,12 @@ async function handleAct(b) {
   if (a === "manual") { watchGoalClock(); return manual(); }
   if (a === "editentry") return editEntry(id);
   if (a === "serving") {
-    let el = box.querySelector("[name=quantity]");
+    const form = b.closest("form");
+    const el = form?.elements.quantity;
+    if (!el) return;
     el.value = b.dataset.qty;
     el.setAttribute("data-replace-amount", "");
+    refreshPortionPreview(form);
     return;
   }
   if (a === "labelphoto") {
@@ -1156,7 +1219,10 @@ box.addEventListener("click", e => {
     el.removeAttribute("data-replace-amount");
   }
 });
-box.addEventListener("input", e => e.target.removeAttribute("data-replace-amount"));
+box.addEventListener("input", e => {
+  e.target.removeAttribute("data-replace-amount");
+  if (e.target.name === "quantity") refreshPortionPreview(e.target.form);
+});
 async function click(e) {
   const b = e.target.closest("button[data-action]");
   if (!b) return;
