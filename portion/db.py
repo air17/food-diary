@@ -72,6 +72,8 @@ class Missing(ValueError):
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS foods(id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plan_items(id TEXT PRIMARY KEY, day TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS plan_day ON plan_items(day);
 CREATE TABLE IF NOT EXISTS entries(id TEXT PRIMARY KEY, day TEXT NOT NULL, food TEXT NOT NULL REFERENCES foods(id), doc TEXT NOT NULL,
  rev INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS entries_day ON entries(day,removed);
@@ -306,13 +308,15 @@ def remove_entry(c, eid, rev, job=None):
     audit(c, "remove", eid, prev, None, job)
 
 
-def day(c, day_key, with_entries=True):
+def day(c, day_key, with_entries=True, *, extra_rows=()):
     rows = [
         {**dec(r[0]), "revision": r[1]}
         for r in c.execute(
             "SELECT doc,rev FROM entries WHERE day=? AND removed=0 ORDER BY rowid", (day_key,)
         )
     ]
+
+    rows.extend(extra_rows)
 
     def total_items(confirmed):
         items = [r for r in rows if (r["status"] == "confirmed") == confirmed]

@@ -146,6 +146,19 @@ def main():
         )
 
         async def mock(cfg, ctx):
+            if "__portion_planner" in ctx:
+                return {
+                    "message": "Можно добавить овощи.",
+                    "options": [
+                        {
+                            "name": "Демо-блюдо",
+                            "unit": "g",
+                            "base_qty": 100,
+                            "nutrients": {"kcal": 100, "fiber": 3},
+                        }
+                    ],
+                }
+
             if "_portion_label" in ctx:
                 assert ctx["image"].startswith("/9j/")
                 return {

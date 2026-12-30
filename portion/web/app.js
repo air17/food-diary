@@ -1,6 +1,7 @@
 import { calendarFor, clockSnapshot, deviceZone, diaryMinute } from "./diary-clock.js";
 import { assessGoal, defaultReviewTime, goalSymbols, goalSummary, localMinute, reviewMinute } from "./goals.js";
 import { fiberText, fiberInput, fiberSettings } from "./fiber.js";
+import { makePlanner } from "./planner.js";
 import { openLabel } from "./labels.js";
 const root = document.querySelector("#root"),
   modal = document.querySelector("#modal"),
@@ -42,7 +43,7 @@ const units = { g: "г", ml: "мл", pc: "шт." };
 const navs = [
   ["diary", "Дневник", "book"],
   ["catalog", "Каталог", "grid"],
-  ["history", "История", "calendar"],
+  ["planner", "План", "food"],
   ["overview", "Обзор", "chart"],
   ["settings", "Настройки", "settings"],
 ];
@@ -340,14 +341,14 @@ function jobView(j) {
     .join("");
   return `<div class="notice ${status === "failed" ? "err" : ""}"><strong>${h(stlabel[status] ?? status)}</strong>${j.error ? "<p>" + h(j.error) + "</p>" : ""}${["answer", "clarify", "review"].includes(status) && j.message ? "<p>" + h(j.message) + "</p>" : ""}${lines ? '<ul class="reviewlist">' + lines + "</ul>" : ""}<div class="row">${status === "review" ? btn("confirmjob", "Записать", "primary", opts) + btn("discardjob", "Не записывать", "quiet", opts) : ""}${status === "queued" ? btn("discardjob", "Отменить", "quiet", opts) : ""}${status === "applied" ? btn("undojob", "Отменить запись", "quiet", opts) : ""}${status === "clarify" ? btn("clarify", "Ответить на уточнение", "btn", opts) : ""}</div></div>`;
 }
-function entryDetails(e) {
+function entryDetails(e, editable = true) {
   return `<div class="detail"><dl>${Object.keys(labels)
     .map((k) => `<dt>${labels[k]}</dt><dd>${h(amt(e, k))}</dd>`)
     .join(
       "",
-    )}</dl>${e.note ? '<p class="miniText">' + h(e.note) + "</p>" : ""}${e.source ? '<p class="miniText">Источник: ' + h(e.source) + "</p>" : ""}<div class="row">${btn("editentry", "Исправить", "btn", idAttr("id", e.external_id))}</div></div>`;
+    )}</dl>${e.note ? '<p class="miniText">' + h(e.note) + "</p>" : ""}${e.source ? '<p class="miniText">Источник: ' + h(e.source) + "</p>" : ""}<div class="row">${editable ? btn("editentry", "Исправить", "btn", idAttr("id", e.external_id)) : ""}</div></div>`;
 }
-function meals(d) {
+function meals(d, editable = true) {
   if (!d.entries.length)
     return d.reference
       ? ""
@@ -364,7 +365,7 @@ function meals(d) {
       const confirmed = es.filter((e) => e.status === "confirmed"),
         known = confirmed.filter((e) => e.nutrients.kcal != null);
       let sum = known.reduce((a, e) => a + e.nutrients.kcal, 0);
-      return `<section class="card"><div class="between mealtitle"><h3>${h(m)}</h3><span class="miniText">${known.length ? fmt(sum) + (confirmed.length > known.length ? " + ?" : "") : "—"} ккал</span></div>${es.map((e) => `<details class="entryline"><summary class="foodrow"><span class="tile ${bgs[i++ % 3]}">${ic(foodIcon(e.name))}</span><div class="grow"><strong>${h(e.name)}</strong><div class="miniText">${e.local_time ? h(e.local_time) + (e.calendar_day && e.calendar_day !== e.day ? " (+1 день)" : "") + " · " : ""}${fmt(e.quantity)} ${h(units[e.unit])} ${e.status === "assumed" ? '<span class="badge amber">предположение</span>' : ""}</div></div><span class="cal">${e.estimated?.includes("kcal") ? "≈" : ""}${fmt(e.nutrients.kcal)}</span></summary>${entryDetails(e)}</details>`).join("")}</section>`;
+      return `<section class="card"><div class="between mealtitle"><h3>${h(m)}</h3><span class="miniText">${known.length ? fmt(sum) + (confirmed.length > known.length ? " + ?" : "") : "—"} ккал</span></div>${es.map((e) => `<details class="entryline"><summary class="foodrow"><span class="tile ${bgs[i++ % 3]}">${ic(foodIcon(e.name))}</span><div class="grow"><strong>${h(e.name)}</strong><div class="miniText">${e.local_time ? h(e.local_time) + (e.calendar_day && e.calendar_day !== e.day ? " (+1 день)" : "") + " · " : ""}${fmt(e.quantity)} ${h(units[e.unit])} ${e.status === "assumed" ? '<span class="badge amber">предположение</span>' : ""}</div></div><span class="cal">${e.estimated?.includes("kcal") ? "≈" : ""}${fmt(e.nutrients.kcal)}</span></summary>${entryDetails(e, editable)}</details>`).join("")}</section>`;
     })
     .join("");
 }
@@ -423,10 +424,24 @@ function catalog() {
     `<div class="heading"><div><h1>Каталог</h1><p class="date">Знакомые продукты, блюда и порции</p></div></div><div class="catalog-tools"><label class="sr" for="searchfood">Найти продукт</label><input class="search" id="searchfood" type="search" placeholder="Название или синоним"><label>Показать<select id="catalogscope">${[["active","В каталоге"],["review","Требуют уточнения"],["archived","В архиве"]].map(([v,n]) => `<option value="${v}" ${S.catalogScope === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>${btn("newfood", ic("plus", 16) + " Новый продукт", "primary")}${btn("recipe", "Составить блюдо", "btn")}</div><div class="gridcards" id="foodlist">${listFoods(S.foods)}</div><div id="foodmore"></div>`,
   );
 }
-function history() {
-  shell(
-    `<div class="heading"><div><h1>История</h1><p class="date">Выбери день, чтобы посмотреть или исправить записи.</p></div></div><div class="list">${S.history.map((d) => `<button class="historyrow between" data-action="date" data-day="${h(d.day)}"><span><strong>${h(shortDate(d.day))}</strong><span class="miniText"> · ${h(d.day.slice(0, 4))} · ${d.count ? d.count + " записей" : d.reference ? "итог из истории" : "поправка на клетчатку"}</span></span><span>${h(nt(d, "kcal"))} ккал</span></button>`).join("") || '<p class="empty">Пока нет записанных дней.</p>'}</div>${S.cursor ? btn("morehistory", "Более ранние дни", "btn") : ""}${reviewCard()}<section class="card list"><h2>Последние запросы к Codex</h2><div class="jobs">${(S.recent || []).map((j) => `<details><summary class="between"><span class="grow">${h(j.text)}</span><span class="badge">${h(stlabel[j.state] ?? j.state)}</span></summary>${jobView(j)}</details>`).join("") || '<p class="miniText">Запросов ещё нет.</p>'}</div></section>`,
-  );
+function historyRows() {
+  return S.history.map(d => '<button class="historyrow between" data-action="archive-day" data-day="'+h(d.day)+'"><span>'+h(longDate(d.day))+' · '+h(d.day.slice(0,4))+'</span><strong>'+h(nt(d,"kcal"))+' ккал</strong></button>').join("") || '<p class="miniText">Записанных дней пока нет.</p>';
+}
+function archive() {
+  return '<div class="stack overview-archive"><details class="card"><summary>Все записанные дни</summary><div id="archive-list">'+historyRows()+'</div><div id="archive-more">'+(S.cursor ? btn("morehistory","Более ранние дни") : "")+'</div></details>'+
+    '<div id="review-archive">'+reviewCard()+'</div><details class="card"><summary>Последние запросы к Codex</summary><div class="jobs">'+(S.recent||[]).map(j=>'<details><summary class="between"><span>'+h(j.text)+'</span><span class="badge">'+h(stlabel[j.state]??j.state)+'</span></summary>'+jobView(j)+'</details>').join("")+
+    (!(S.recent||[]).length ? '<p class="miniText">Запросов ещё нет.</p>' : '')+'</div></details></div>';
+}
+let mealRead=0;
+async function selectedMeals(dt) {
+  const n=++mealRead, area=root.querySelector("#overview-meals");
+  if(!area)return;
+  area.textContent="Загружаем записи…";
+  try {
+    const d=await api("/api/days/"+dt);
+    if(n!==mealRead||!area.isConnected||S.trendDay!==dt)return;
+    area.innerHTML=d.entries.length ? meals(d,false) : '<p class="miniText">За этот день нет отдельных записей.</p>';
+  } catch(e){if(n===mealRead && area.isConnected)area.textContent=e.message;}
 }
 function reviewCard() {
   const items = S.review || [];
@@ -526,6 +541,7 @@ function updateTrend(date, focus = false) {
     }
   }
   document.querySelector("#trend-detail").innerHTML = trendDetail(d, S.metric);
+  selectedMeals(date);
 }
 function overview() {
   const metric = S.metric, periods = S.week;
@@ -545,9 +561,10 @@ function overview() {
     '</select></label></div><div class="trend-rail bars" role="group" aria-label="Дни периода. Стрелки вправо и влево выбирают день.">'+
     periods.map(d=>trendBar(d,max,d.day===selected.day,metric)).join("")+'</div>'+goalLegend(selected,metric)+
     '<p class="miniText trend-hint">Нажми на столбик, чтобы увидеть день. Прочерк означает, что данных нет.</p></section>'+
+    '<section class="card overview-foods"><h2>Приёмы пищи за выбранный день</h2><div id="overview-meals"></div></section>'+
     '<section class="card trend-stat" id="trend-average"><h2>Среднее за день</h2><strong>'+(mean==null?"—":approx+fmt(mean))+
     ' <small>'+unit(metric)+'</small></strong><p class="miniText">'+h(labels[metric])+' · Дней с данными: '+usable.length+' из '+periods.length+
-    '. Неполные дни не включены.</p></section></div>');
+    '. Неполные дни не включены.</p></section></div>'+archive());
   updateTrend(selected.day);
 }
 
@@ -610,6 +627,7 @@ function watchGoalClock() {
       refreshHeading();
       refreshGoalSurfaces();
     }
+    if(S.page === "planner" && phase !== lastGoalPhase) planner.clock();
     lastGoalPhase = phase;
   }
   // Also detects a zone change on an already-open device. No polling of any API:
@@ -626,6 +644,9 @@ document.addEventListener("visibilitychange", watchGoalClock);
 window.addEventListener("focus", watchGoalClock);
 watchGoalClock();
 
+const planner=makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTone,shortDate,longDate,
+  field:(...args)=>field(...args),quantityField:(...args)=>quantityField(...args),readQuantity,formend:(...args)=>formend(...args),
+  modalOpen,box,modal,shell,btn,key,active:()=>S.page==="planner" && !!S.csrf,toast});
 let pendingProfileWrite = null, pendingFiberWrite = null;
 async function show(page = S.page, rollover = false) {
   const seq = ++S.serial;
@@ -674,22 +695,12 @@ async function show(page = S.page, rollover = false) {
     S.catTotal = r.total;
     catalog();
     catMore();
-  } else if (page === "history") {
-    let [r, c, v] = await Promise.all([
-      api("/api/history"),
-      api("/api/commands?limit=16"),
-      api("/api/import-review"),
-    ]);
-    if (seq !== S.serial) return;
-    S.review = v.items;
-    S.history = r.items;
-    S.cursor = r.next;
-    S.recent = c.items;
-    history();
+  } else if (page === "planner") {
+    await planner.load();
   } else if (page === "overview") {
-    let r = await api("/api/series?end=" + S.date + "&days=" + S.days);
+    const [r,c,v,w]=await Promise.all([api("/api/history"),api("/api/commands?limit=16"),api("/api/import-review"),api("/api/series?end="+S.date+"&days="+S.days)]);
     if (seq !== S.serial) return;
-    S.week = r.items;
+    S.review=v.items; S.history=r.items; S.cursor=r.next; S.recent=c.items; S.week=w.items;
     overview();
   } else {
     const [profile, routine] = await Promise.all([api("/api/profile"), api("/api/fiber/routine/start", "POST")]);
@@ -929,6 +940,12 @@ async function handleAct(b) {
     await show(b.dataset.page);
     return;
   }
+  if (a.startsWith("plan-")) return planner.action(b);
+  if (a === "archive-day") {
+    const dt=b.dataset.day; S.trendDay=dt; S.followToday=false; S.pendingToday=false;
+    if(S.week.some(d=>d.day===dt)) updateTrend(dt); else { S.date=dt; await show("overview"); }
+    root.querySelector("#trend-detail")?.scrollIntoView({block:"start"}); return;
+  }
   if (a === "date") {
     await historyDate(b.dataset.day);
     window.scrollTo(0, 0);
@@ -1025,15 +1042,17 @@ async function handleAct(b) {
     );
     let row = S.review.find((x) => x.id === id);
     if (row) row.checked = true;
-    history();
+    const area=root.querySelector("#review-archive"); if(area)area.innerHTML=reviewCard();
     toast("Проверено");
     return;
   }
   if (a === "morehistory") {
-    const r = await api("/api/history?before=" + encodeURIComponent(S.cursor));
+    if(b.disabled || !S.cursor)return; b.disabled=true; let r;
+    try { r = await api("/api/history?before=" + encodeURIComponent(S.cursor)); } finally { b.disabled=false; }
+    if(!b.isConnected)return;
     S.history = S.history.concat(r.items);
     S.cursor = r.next;
-    history();
+    root.querySelector("#archive-list").innerHTML=historyRows(); if(!S.cursor)b.remove();
     return;
   }
   if (a === "catmore")
@@ -1171,6 +1190,7 @@ async function submitForm(ev) {
   const submit = form.querySelector("button[type=submit],button:not([type])");
   if (submit) submit.disabled = true;
   try {
+    if(form.id.startsWith("plan-"))return await planner.submit(form);
     if (form.id === "fiberRoutine" || form.id === "fiberDay") {
       const val = get("grams").replace(",", "."), n = Number(val);
       if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(val) || !(n >= 0 && n <= 100)) throw Error("Введи число от 0 до 100 г.");
@@ -1342,6 +1362,7 @@ async function submitForm(ev) {
 root.addEventListener("submit", submitForm);
 box.addEventListener("submit", submitForm);
 document.addEventListener("input", (e) => {
+  if(e.target.matches("#plan-advice textarea"))planner.remember(e.target.value);
   const dayForm = e.target.closest?.("#portionForm,#editForm");
   if (dayForm && ["day","local_time"].includes(e.target.name)) {
     dayForm.dataset[e.target.name === "day" ? "dayEdited" : "clockEdited"] = "1";

@@ -16,7 +16,7 @@ from pydantic import Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
-from . import codex, fiber_routes, labels
+from . import codex, fiber_routes, labels, planner
 from .daytime import bridge_dates, checked_zone, local_day
 from .pwa import pwa_routes
 from .commands import commit, loop, safe_job, submit
@@ -282,6 +282,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     def fiber_today(req, c):
         return local_day(datetime.now(ZoneInfo(current_zone(req, read_profile(c))))).isoformat()
 
+    planner.register(app, store, private, cfg, ask, current_zone)
     fiber_routes.register(app, store, private, fiber_today)
 
     @app.get("/api/profile", dependencies=private)

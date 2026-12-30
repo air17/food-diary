@@ -1131,3 +1131,31 @@ portion-install { display: block; }
 .fiber-allowance { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.3rem .6rem; color:var(--muted); font-size:.8rem; }
 .fiber-allowance .quiet { padding:.28rem .4rem; font-size:.8rem; }
 .fiber-allowance span:empty { display:none; }
+
+/* The forecast is separate from the journal; on phones compare the two values on one line. */
+.plan-layout {display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:1rem;align-items:start}
+.plan-layout h2,.overview-foods h2 {margin:0 0 .65rem}
+.plan-row {display:flex;align-items:center;justify-content:space-between;gap:.4rem;flex-wrap:wrap;padding:.75rem 0;border-top:1px solid var(--line)}
+.plan-row small,.plan-metric small {display:block;color:var(--muted)}
+.plan-row strong,.plan-why {overflow-wrap:anywhere}
+.plan-controls,.plan-list .actions {display:flex;gap:.35rem;flex-wrap:wrap}
+.plan-list .actions {margin-top:.8rem}
+.plan-metric {padding:.8rem 0;border-top:1px solid var(--line)}
+.plan-metric p {margin:.25rem 0;font-variant-numeric:tabular-nums}
+.plan-metric p span {color:var(--muted)}
+.plan-metric p strong {font-size:1.35rem}
+.plan-metric .goal-line{margin-top:.35rem}
+.overview-grid {grid-template-areas:"detail chart" "foods foods" "mean mean"}
+.overview-foods{grid-area:foods;min-width:0}
+#overview-meals .card {border:0;border-top:1px solid var(--line);box-shadow:none;padding:.65rem 0;border-radius:0}
+.overview-archive {margin-top:1rem}
+.overview-archive details>summary {cursor:pointer;font-weight:600}
+@media(max-width:800px){.plan-layout{grid-template-columns:minmax(0,1fr)}.overview-grid{grid-template-areas:"detail" "chart" "foods" "mean"}}
+
+.plan-layout {grid-template-areas:"balance list" "balance advice";align-content:start}
+.plan-layout>.stack {display:contents}
+.plan-layout .plan-balance {grid-area:balance}
+.plan-layout .plan-list {grid-area:list}
+.plan-layout .stack>section:last-child {grid-area:advice}
+.plan-metric {border-radius:.65rem;padding:.65rem .8rem;margin-top:.4rem;border:0}
+@media(max-width:800px){.plan-layout{grid-template-areas:"list" "balance" "advice"}}
