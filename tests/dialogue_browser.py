@@ -70,6 +70,48 @@ def run(origin):
             expect(p.locator(".entryline")).to_have_count(1)
             expect(area).to_be_empty()
             ask("Тест нового вопроса", "Ответ")
+            # Keep the accepted job pending through 61 seconds of browser time;
+            # only the status transport is stubbed. Submission and final response
+            # use the real API and throwaway diary.
+            reset.click()
+            expect(area).to_be_empty()
+            checks, posts = [], []
+            phase = ["working"]
+
+            def status(route):
+                checks.append(phase[0])
+                if phase[0] == "working":
+                    route.fulfill(json={"id": route.request.url.rsplit("/", 1)[-1], "state": "working"})
+                elif phase[0] == "503":
+                    route.fulfill(status=503, content_type="text/html", body="Busy")
+                else:
+                    route.continue_()
+
+            def track_post(req):
+                if req.method == "POST" and req.url.endswith("/api/commands"):
+                    posts.append(req.url)
+
+            p.route("**/api/commands/*", status)
+            p.on("request", track_post)
+            p.locator("#phrase").fill("Тест нового вопроса")
+            send.click()
+            expect(area).to_contain_text("Codex разбирает")
+            p.clock.fast_forward(61000)
+            phase[0] = "503"
+            expect(area).to_contain_text("Повторю автоматически")
+            expect(send).to_be_disabled()
+            expect(reset).to_be_enabled()
+            phase[0] = "ready"
+            if mobile:
+                # A PWA returning from offline/background checks immediately.
+                p.evaluate("window.dispatchEvent(new Event('online'))")
+                p.evaluate("window.dispatchEvent(new Event('focus'))")
+            # Desktop uses the automatic retry without any focus or reload.
+            expect(area).to_contain_text("Независимый вопрос", timeout=10000)
+            expect(send).to_be_enabled()
+            assert "503" in checks and "ready" in checks
+            assert len(posts) == 1
+            expect(p.locator(".entryline")).to_have_count(1)
             assert not errors, errors
             ctx.close()
         browser.close()
