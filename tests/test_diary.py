@@ -268,6 +268,94 @@ class DiaryTest(unittest.TestCase):
         )
         self.assertEqual(self.get()["count"], 1)
 
+    def test_full_dialogue_from_original_question_through_review_and_record(self):
+        j = self.create_job("chain-start", "Запиши тестовые хлопья за 2030-01-02")
+        self.run_job(j["id"], {"mode": "clarify", "message": "Сколько?", "actions": []})
+        j2 = self.create_job("chain-second", "две порции", reply_to=j["id"])
+        self.assertEqual(self.http.get("/api/commands/" + j["id"]).json()["state"], "continued")
+        self.run_job(j2["id"], {"mode": "clarify", "message": "С молоком?", "actions": []})
+        j3 = self.create_job("chain-third", "без молока", reply_to=j2["id"])
+
+        def third(ctx):
+            self.assertEqual(
+                [x["request"] for x in ctx["conversation_history"]],
+                ["Запиши тестовые хлопья за 2030-01-02", "две порции"],
+            )
+            self.assertEqual(
+                [x["response"] for x in ctx["conversation_history"]], ["Сколько?", "С молоком?"]
+            )
+            self.assertEqual(
+                ctx["clarification"]["original_request"], "Запиши тестовые хлопья за 2030-01-02"
+            )
+            self.assertIn("demo-oats", [x["id"] for x in ctx["catalog"]])
+            return plan(quantity=100, status="assumed")
+
+        review = self.run_job(j3["id"], third)
+        self.assertEqual(review["state"], "review")
+        self.assertEqual(len(review["conversation"]), 2)
+        j4 = self.create_job("chain-fourth", "точно, 100 г", reply_to=j3["id"])
+        self.assertEqual(self.http.post("/api/commands/" + j3["id"] + "/apply").status_code, 409)
+
+        def fourth(ctx):
+            self.assertEqual(len(ctx["conversation_history"]), 3)
+            self.assertEqual(ctx["conversation_history"][-1]["draft_actions"][0]["quantity"], 100)
+            return plan(quantity=100)
+
+        self.assertEqual(self.run_job(j4["id"], fourth)["state"], "applied")
+        self.assertEqual(self.get()["count"], 1)
+        self.assertEqual(self.get()["entries"][0]["quantity"], 100)
+        bad = self.http.post(
+            "/api/commands", json={"key": "chain-fifth", "day": DT, "text": "ещё", "reply_to": j4["id"]}
+        )
+        self.assertEqual(bad.status_code, 409)
+        fresh = self.create_job("chain-new", "Свежий вопрос")
+        self.assertEqual(fresh["conversation"], [])
+
+    def test_answer_can_continue_and_reset_is_persistent(self):
+        j = self.create_job("answer-root", "Что в каталоге?")
+        self.run_job(j["id"], {"mode": "answer", "message": "Хлопья", "actions": []})
+        j2 = self.create_job("answer-next", "А сколько?", reply_to=j["id"])
+
+        def answer(ctx):
+            self.assertEqual(ctx["conversation_history"][0]["response"], "Хлопья")
+            return {"mode": "answer", "message": "300 ккал", "actions": []}
+
+        self.run_job(j2["id"], answer)
+        self.http.post("/api/commands/" + j2["id"] + "/discard").raise_for_status()
+        r = self.http.get("/api/commands?limit=1&day=" + DT).json()["items"][0]
+        self.assertEqual(r["state"], "discarded")
+        self.assertEqual(len(r["conversation"]), 1)
+        j3 = self.create_job("answer-fresh", "Другое")
+
+        def fresh(ctx):
+            self.assertNotIn("conversation_history", ctx)
+            return {"mode": "answer", "message": "Отдельный вопрос", "actions": []}
+
+        self.run_job(j3["id"], fresh)
+        self.assertEqual(self.get()["count"], 0)
+
+    def test_reset_during_inference_prevents_late_write(self):
+        j = self.create_job("working-reset", "Добавь хлопья")
+
+        async def late(cfg, ctx):
+            self.http.post("/api/commands/" + j["id"] + "/discard").raise_for_status()
+            return plan()
+
+        asyncio.run(process_one(self.s, self.cfg, late))
+        self.assertEqual(self.http.get("/api/commands/" + j["id"]).json()["state"], "discarded")
+        self.assertEqual(self.get()["count"], 0)
+
+    def test_no_branching_or_cross_day_followup(self):
+        j = self.create_job("branch-root", "Хлопья")
+        self.run_job(j["id"], {"mode": "clarify", "message": "Сколько?", "actions": []})
+        payload = {"key": "branch-wrong-day", "day": "2030-01-03", "text": "50", "reply_to": j["id"]}
+        self.assertEqual(self.http.post("/api/commands", json=payload).status_code, 409)
+        self.create_job("branch-child", "50", reply_to=j["id"])
+        self.assertEqual(
+            self.http.post("/api/commands", json={**payload, "day": DT, "key": "branch-stale"}).status_code,
+            409,
+        )
+
     def test_invalid_multi_action_is_atomic(self):
         j = self.create_job()
         bad = plan()

@@ -58,20 +58,75 @@ class Plan(Model):
     actions: list[Action] = Field(max_length=20)
 
 
-def safe_job(c, id):
+FOLLOW_UP_STATES = frozenset(("clarify", "answer", "review", "failed"))
+RESETTABLE_STATES = FOLLOW_UP_STATES | {"queued", "working", "discarded"}
+MAX_DIALOGUE_TURNS = 64
+
+
+def conversation(c, row):
+    """Walk only the linked private dialogue, in chronological order."""
+    parent = row["reply_to"]
+    if not parent:
+        return []
+    previous = []
+    seen = {row["id"]}
+    day = row["day"]
+    while parent:
+        if parent in seen or len(previous) >= MAX_DIALOGUE_TURNS:
+            raise Conflict("Диалог слишком длинный или повреждён. Начни новый вопрос.")
+        seen.add(parent)
+        item = c.execute("SELECT * FROM jobs WHERE id=?", (parent,)).fetchone()
+        if item is None or item["day"] != day:
+            raise Conflict("Не удалось восстановить историю вопроса.")
+        previous.append(item)
+        parent = item["reply_to"]
+    return list(reversed(previous))
+
+
+def dialogue_turn(row):
+    plan = dec(row["plan"]) if row["plan"] else {}
+    frozen = dec(row["ctx"]) if row["ctx"] else {}
+    turn = {
+        "request": row["text"],
+        "day": row["day"],
+        "submitted_local": frozen.get("submitted_local", row["created"]),
+        "response": plan.get("message", "") or row["error"] or "",
+        "mode": plan.get("mode", row["state"]),
+    }
+    # An uncommitted proposal is context, not a completed diary change.
+    if plan.get("mode") == "record":
+        turn["draft_actions"] = plan.get("actions", [])
+    return turn
+
+
+def safe_job(c, id, *, include_history=False):
     row = c.execute("SELECT * FROM jobs WHERE id=?", (id,)).fetchone()
     if not row:
         raise Missing("Запрос не найден")
-    return {
+    state = row["state"]
+    # Older installs left clarification parents open after a follow-up.
+    if (
+        state in FOLLOW_UP_STATES
+        and c.execute("SELECT 1 FROM jobs WHERE reply_to=? LIMIT 1", (id,)).fetchone()
+    ):
+        state = "continued"
+    result = {
         "id": id,
         "day": row["day"],
-        "state": row["state"],
+        "state": state,
         "message": (dec(row["plan"]).get("message") if row["plan"] else ""),
         "actions": (dec(row["result"]) if row["result"] else []),
         "error": row["error"],
         "created": row["created"],
         "text": row["text"],
+        "reply_to": row["reply_to"],
     }
+    if include_history:
+        result["conversation"] = [
+            {k: v for k, v in dialogue_turn(item).items() if k != "draft_actions"}
+            for item in conversation(c, row)
+        ]
+    return result
 
 
 def submit(c, cmd, timezone=None):
@@ -79,16 +134,26 @@ def submit(c, cmd, timezone=None):
     if row:
         if row["text"] != cmd.text or row["day"] != cmd.day.isoformat() or row["reply_to"] != cmd.reply_to:
             raise Conflict("Идентификатор уже использован для другого запроса")
-        return safe_job(c, row["id"])
+        return safe_job(c, row["id"], include_history=True)
     if c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','working')").fetchone()[0] >= 4:
         raise Conflict("Уже есть запросы в очереди. Подожди немного.")
     since = (datetime.fromisoformat(now()) - timedelta(hours=1)).isoformat(timespec="seconds")
     if c.execute("SELECT COUNT(*) FROM jobs WHERE created>=?", (since,)).fetchone()[0] >= 60:
         raise Conflict("Достигнут лимит запросов на час. Ручной ввод доступен.")
     if cmd.reply_to:
-        parent = c.execute("SELECT state FROM jobs WHERE id=?", (cmd.reply_to,)).fetchone()
-        if not parent or parent["state"] != "clarify":
-            raise Conflict("Запрос уже не ожидает уточнения")
+        parent = c.execute("SELECT * FROM jobs WHERE id=?", (cmd.reply_to,)).fetchone()
+        if (
+            not parent
+            or parent["state"] not in FOLLOW_UP_STATES
+            or parent["day"] != cmd.day.isoformat()
+            or c.execute("SELECT 1 FROM jobs WHERE reply_to=? LIMIT 1", (cmd.reply_to,)).fetchone()
+        ):
+            raise Conflict("Диалог уже продолжен или завершён. Открой актуальный вопрос.")
+        if len(conversation(c, parent)) >= MAX_DIALOGUE_TURNS - 1:
+            raise Conflict("Диалог слишком длинный. Начни новый вопрос.")
+        # Continue atomically: a stale draft can no longer be applied, but its
+        # complete plan and messages stay in the dialogue and history.
+        c.execute("UPDATE jobs SET state='continued',updated=? WHERE id=?", (now(), cmd.reply_to))
     id = key_new("cmd-")
     t = now()
     c.execute(
@@ -110,7 +175,7 @@ def submit(c, cmd, timezone=None):
             ),
         ),
     )
-    return safe_job(c, id)
+    return safe_job(c, id, include_history=True)
 
 
 def tokens(s):
@@ -118,6 +183,9 @@ def tokens(s):
 
 
 def context(c, row):
+    previous = conversation(c, row)
+    history = [dialogue_turn(item) for item in previous]
+    requests = "\n".join([*(item["text"] for item in previous), row["text"]])
     profile = read_profile(c)
     frozen = dec(row["ctx"]) if "ctx" in row.keys() and row["ctx"] else {}
     zone = frozen.get("zone", profile["timezone"])
@@ -132,7 +200,7 @@ def context(c, row):
         (today - timedelta(days=1)).isoformat(),
         (today - timedelta(days=2)).isoformat(),
     }
-    for txt in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", row["text"])[:6]:
+    for txt in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", requests)[:24]:
         try:
             ds.add(date.fromisoformat(txt).isoformat())
         except ValueError:
@@ -151,20 +219,25 @@ def context(c, row):
         "ноябр",
         "декабр",
     )
-    for dd, mm, year in re.findall(r"(?<!\d)([0-3]?\d)[.]([01]?\d)(?:[.](\d{4}))?(?!\d)", row["text"])[:6]:
+    for dd, mm, year in re.findall(r"(?<!\d)([0-3]?\d)[.]([01]?\d)(?:[.](\d{4}))?(?!\d)", requests)[:24]:
         try:
             ds.add(date(int(year or selected.year), int(mm), int(dd)).isoformat())
         except ValueError:
             pass
-    for dd, word, year in re.findall(
-        r"(?<!\d)([0-3]?\d)\s+([а-яё]+)(?:\s+(\d{4}))?", row["text"].casefold()
-    )[:12]:
+    for dd, word, year in re.findall(r"(?<!\d)([0-3]?\d)\s+([а-яё]+)(?:\s+(\d{4}))?", requests.casefold())[
+        :24
+    ]:
         num = next((i + 1 for i, m in enumerate(months) if word.startswith(m)), None)
         if num:
             try:
                 ds.add(date(int(year or selected.year), num, int(dd)).isoformat())
             except ValueError:
                 pass
+    for turn in history:
+        for action in turn.get("draft_actions", []):
+            ds.add(action["day"])
+            if action.get("calendar_day"):
+                ds.add(action["calendar_day"])
     # Explicit civil dates at 00:00–02:59 can refer to the preceding diary page.
     calendar_dates = set(ds) | {submitted.date().isoformat(), (selected + timedelta(days=1)).isoformat()}
     ds.update(
@@ -197,7 +270,7 @@ def context(c, row):
             ],
         }
         revs.update({e["external_id"]: e["revision"] for e in items})
-    words = tokens(row["text"])
+    words = tokens(requests)
     used = {
         x[0]: x[1] for x in c.execute("SELECT food,COUNT(*) FROM entries WHERE removed=0 GROUP BY food")
     }
@@ -221,13 +294,12 @@ def context(c, row):
         "catalog": catalogue,
         "days": diary,
     }
-    if row["reply_to"]:
-        old = c.execute("SELECT text,plan FROM jobs WHERE id=?", (row["reply_to"],)).fetchone()
-        if old:
-            ctx["clarification"] = {
-                "original_request": old["text"],
-                "question": dec(old["plan"])["message"],
-            }
+    if history:
+        ctx["conversation_history"] = history
+        ctx["clarification"] = {
+            "original_request": history[0]["request"],
+            "question": history[-1]["response"],
+        }
     ctx["last_week"] = [
         {
             key: v
@@ -427,6 +499,8 @@ async def process_one(store, settings, ask=codex.via_socket):
             ):
                 action.local_time = submitted.strftime("%H:%M")
         with store.open(write=True) as c:
+            if c.execute("SELECT state FROM jobs WHERE id=?", (jid,)).fetchone()[0] != "working":
+                return True
             validate_plan(c, p, refs)
             desc = descriptions(c, p)
             state = {"record": "review", "clarify": "clarify", "answer": "answer"}[p.mode]
@@ -450,11 +524,14 @@ async def process_one(store, settings, ask=codex.via_socket):
             else "Не удалось безопасно разобрать запись. Уточни блюдо и порцию."
         )
         with store.open(write=True) as c:
-            c.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE id=?", (msg, now(), jid))
+            c.execute(
+                "UPDATE jobs SET state='failed',error=?,updated=? WHERE id=? AND state='working'",
+                (msg, now(), jid),
+            )
     except Exception:
         with store.open(write=True) as c:
             c.execute(
-                "UPDATE jobs SET state='failed',error=?,updated=? WHERE id=?",
+                "UPDATE jobs SET state='failed',error=?,updated=? WHERE id=? AND state='working'",
                 ("Обработка прервана. Дневник не изменён.", now(), jid),
             )
     return True
