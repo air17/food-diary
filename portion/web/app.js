@@ -1,3 +1,4 @@
+import { reminderUI } from "./reminders.js";
 import { calendarFor, clockSnapshot, deviceZone, diaryMinute } from "./diary-clock.js";
 import { assessGoal, defaultReviewTime, goalSymbols, goalSummary, localMinute, reviewMinute } from "./goals.js";
 import { fiberText, fiberInput, fiberSettings } from "./fiber.js";
@@ -590,11 +591,17 @@ function overview() {
   updateTrend(selected.day);
 }
 
+const reminders = reminderUI(api, toast, async () => {
+  if (S.page !== "diary" && !modal.open) await show("diary");
+});
+window.addEventListener("hashchange",()=>{if(S.csrf)reminders.activate().catch(err=>toast(err.message));});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && S.csrf)reminders.syncZone().catch(()=>{});});
 function settings() {
   const p = S.profile;
   shell(
-    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form>${fiberSettings(S.fiberRoutine)}<portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
+    `<div class="heading"><h1>Настройки</h1></div><div class="pageform spaced"><form id="profile" class="card form"><h2>Дневные ориентиры</h2>${goalSettings(p)}<label>Правила для Codex, по одному на строку<textarea name="rules" rows="6">${h(p.rules.join("\n"))}</textarea></label><div class="actions"><button class="primary" type="submit">Сохранить</button><span class="errorline" role="alert"></span></div></form>${fiberSettings(S.fiberRoutine)}<section id="reminder-settings" class="card spaced"></section><portion-install class="card spaced"></portion-install><section class="card spaced"><h2>Android · Health Connect</h2><p class="small">Компаньон передаёт подтверждённую еду из этого дневника в Health Connect. Отдельный ключ разрешает только чтение экспорта питания.</p><div class="row">${btn("bridgekey", p.bridge_enabled ? "Заменить ключ" : "Создать ключ", "btn")}${p.bridge_enabled ? btn("bridgerevoke", "Отозвать", "quiet") : ""}</div></section><section class="card spaced"><h2>Мои данные</h2><p class="miniText">Экспорт содержит продукты, правила, записи и контрольные итоги. Храни файл приватно. Резервная копия сервера дополнительно сохраняет журнал изменений.</p><div class="row"><a class="btn" href="/api/export" download>Скачать JSON</a>${btn("logout", "Выйти", "quiet")}</div></section></div>`,
   );
+  reminders.settings(root.querySelector("#reminder-settings"));
 }
 // A phone may cross the configured review time while the owner is typing. Refresh only derived
 // feedback: never rebuild the input form, change the selected date, or move focus.
@@ -1611,6 +1618,8 @@ modal.addEventListener("close", () => {
     if (!r.authenticated) return login();
     S.csrf = r.csrf;
     await show("diary");
+    await reminders.activate();
+    reminders.syncZone().catch(()=>{});
   } catch (e) {
     root.removeAttribute("aria-busy");
     root.innerHTML = '<p class="loading errorline">' + h(e.message) + "</p>";

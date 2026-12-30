@@ -62,6 +62,7 @@ from .models import (
 from .db import ratio, scalar
 from .security import COOKIE, DEVICE_TTL, SESSION_TTL, RateLimit, password_ok, session_new
 from .settings import Settings
+from . import reminders
 
 ASSETS = Path(__file__).resolve().parent / "web"
 
@@ -115,7 +116,7 @@ class MaxBody:
         return await self.app(scope, replay, send)
 
 
-def make_app(settings=None, ask=codex.via_socket, worker=True):
+def make_app(settings=None, ask=codex.via_socket, worker=True, push_sender=reminders.deliver):
     cfg = settings or Settings.env()
     store = Store(cfg.data)
     limiter = RateLimit()
@@ -133,9 +134,14 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
                 (now(),),
             )
         task = asyncio.create_task(loop(store, cfg, ask)) if worker else None
+        reminder_task = asyncio.create_task(reminders.loop(store, cfg, push_sender)) if worker else None
         try:
             yield
         finally:
+            if reminder_task:
+                reminder_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reminder_task
             if task:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -196,6 +202,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
         return row[0]
 
     private = [Depends(session)]
+    reminders.routes(app, store, private, cookie)
 
     @app.get("/healthz")
     def health():

@@ -44,4 +44,8 @@ def run(origin):
 
 
 if __name__ == "__main__":
-    run(os.environ.get("PORTION_UI_ORIGIN", "http://127.0.0.1:8766"))
+    from tests.reminder_browser import run as reminders
+
+    origin = os.environ.get("PORTION_UI_ORIGIN", "http://127.0.0.1:8766")
+    run(origin)
+    reminders(origin)

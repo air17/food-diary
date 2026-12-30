@@ -104,7 +104,9 @@ class Store:
             if ver > 1:
                 raise RuntimeError("Database is newer than this app. Restore compatible release.")
             c.execute("PRAGMA journal_mode=WAL")
-            c.executescript(SCHEMA + fiber.SCHEMA)
+            from .reminders import SCHEMA as reminder_schema
+
+            c.executescript(SCHEMA + fiber.SCHEMA + reminder_schema)
             c.execute("BEGIN IMMEDIATE")
             backfill_bases(c)
             c.execute("INSERT OR IGNORE INTO meta VALUES('profile',?)", (enc(dto(Profile())),))

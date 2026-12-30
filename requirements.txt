@@ -14,3 +14,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.3
 
 pillow==13.0.0
+
+# Web Push VAPID signatures; no diary data sent in the push payload.
+PyJWT==2.15.1
+cryptography==51.0.1
