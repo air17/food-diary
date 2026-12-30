@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, ValidationError
 from typing import Literal
 
-from . import codex
+from . import archive_match, codex
 from .daytime import actual_date, diary_date, local_day
 from .db import (
     Conflict,
@@ -43,6 +43,7 @@ class Action(Model):
     kind: Literal["add", "update", "remove"]
     entry_id: Key | None = None
     food_id: Key | None = None
+    restore_food_id: Key | None = None
     new_food: SuggestedFood | None = None
     day: date
     local_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -274,8 +275,10 @@ def context(c, row):
     used = {
         x[0]: x[1] for x in c.execute("SELECT food,COUNT(*) FROM entries WHERE removed=0 GROUP BY food")
     }
+    all_foods = foods(c)
+    archived = archive_match.rank_archived((f for f in all_foods if f.get("archived")), requests)
     fs = sorted(
-        foods(c, include_archived=False),
+        (f for f in all_foods if not f.get("archived")),
         key=lambda f: (
             -len(words & tokens(" ".join([f["name"], *f["aliases"]]))),
             -used.get(f["id"], 0),
@@ -292,6 +295,13 @@ def context(c, row):
         "local_clock": submitted.strftime("%H:%M"),
         "profile": profile,
         "catalog": catalogue,
+        "archived_candidates": [
+            {
+                k: f[k]
+                for k in ("id", "name", "aliases", "unit", "base_qty", "nutrients", "estimated", "servings")
+            }
+            for f in archived
+        ],
         "days": diary,
     }
     if history:
@@ -310,7 +320,7 @@ def context(c, row):
     ]
     return tracked_view(ctx), {
         "entry_revisions": revs,
-        "food_ids": {f["id"]: hashlib.sha256(enc(f).encode()).hexdigest() for f in fs},
+        "food_ids": {f["id"]: hashlib.sha256(enc(f).encode()).hexdigest() for f in [*fs, *archived]},
         "dates": list(ds),
         "submitted_local": submitted.isoformat(timespec="minutes"),
         "submitted_timezone": zone,
@@ -318,10 +328,83 @@ def context(c, row):
     }
 
 
+def archive_matches(c, proposal):
+    """Check all identities, not just the model's bounded context. Prefer exact names to fuzzy."""
+    matches = [
+        (max(archive_match.match_level(proposal.name, name) for name in archive_match.names(f)), f)
+        for f in foods(c)
+    ]
+    best = max((score for score, _ in matches), default=0)
+    return [f for score, f in matches if best and score == best]
+
+
+def resolve_foods(c, p, cr):
+    for a in p.actions:
+        if a.kind != "add":
+            if a.restore_food_id:
+                raise ValueError("Нельзя менять архив в исправлении записи")
+            continue
+        if not a.new_food:
+            if a.restore_food_id or (
+                a.food_id and a.food_id in cr["food_ids"] and getfood(c, a.food_id).get("archived")
+            ):
+                raise archive_match.Clarification(
+                    "Карточка в архиве. Уточни разновидность и недостающие показатели для возврата."
+                )
+            continue
+        if a.food_id:
+            raise ValueError("Неоднозначный продукт")
+        matches = archive_matches(c, a.new_food)
+        if a.restore_food_id:
+            # Semantic matches (e.g. translated names) require a surfaced archived candidate,
+            # the same measurement unit and an explicit, named owner review. Never override an exact match.
+            if a.restore_food_id not in cr["food_ids"]:
+                raise ValueError("Архивная карточка вне контекста")
+            target = getfood(c, a.restore_food_id)
+            if archive_match.incompatible_variant(a.new_food.name, target):
+                raise archive_match.Clarification(
+                    "В названиях различаются бренд, состав, вкус или размер. Уточни, какой именно вариант съеден."
+                )
+            if not target.get("archived") or (matches and target["id"] not in {f["id"] for f in matches}):
+                raise archive_match.Clarification(
+                    "Название совпадает с другой карточкой. Уточни бренд и разновидность."
+                )
+        elif not matches:
+            continue
+        elif len(matches) > 1:
+            raise archive_match.Clarification(
+                "Нашлось несколько похожих карточек: "
+                + ", ".join(f["name"] for f in matches[:4])
+                + ". Какой именно продукт?"
+            )
+        else:
+            target = matches[0]
+            if target["id"] not in cr["food_ids"]:
+                raise archive_match.Clarification(
+                    "В каталоге есть похожая карточка: " + target["name"] + ". Уточни название и порцию."
+                )
+            if not target.get("archived"):
+                # Only silently substitute truly identical active names; never fuzzy-auto-record.
+                if target["unit"] != a.new_food.unit or not any(
+                    archive_match.match_level(a.new_food.name, n) == 2 for n in archive_match.names(target)
+                ):
+                    raise archive_match.Clarification(
+                        "В каталоге есть похожий вариант: "
+                        + target["name"]
+                        + ". Уточни название или единицу порции."
+                    )
+                a.food_id, a.new_food = target["id"], None
+                continue
+            a.restore_food_id = target["id"]
+        archive_match.enrichment(target, a.new_food)
+    return p
+
+
 def validate_plan(c, p, cr):
     if (p.mode == "record") != bool(p.actions):
         raise ValueError("Несогласованный план")
     seen = set()
+    restored = set()
     for a in p.actions:
         if a.calendar_day and a.calendar_day.isoformat() not in cr.get("calendar_dates", ()):
             raise ValueError("Модель выбрала календарную дату вне контекста")
@@ -330,7 +413,22 @@ def validate_plan(c, p, cr):
         if a.kind == "add":
             if a.entry_id or a.quantity is None or bool(a.new_food) == bool(a.food_id):
                 raise ValueError("Нет однозначной порции")
-            if a.new_food and a.new_food.nutrients.kcal is None:
+            if a.restore_food_id:
+                fid = a.restore_food_id
+                if not a.new_food or fid not in cr["food_ids"] or fid in restored:
+                    raise Conflict("Неоднозначная архивная карточка в черновике")
+                archived = getfood(c, fid)
+                if (
+                    not archived.get("archived")
+                    or hashlib.sha256(enc(archived).encode()).hexdigest() != cr["food_ids"][fid]
+                ):
+                    raise Conflict("Архивная карточка изменилась. Уточни запись заново.")
+                if any(f["id"] != fid and not f.get("archived") for f in archive_matches(c, a.new_food)):
+                    raise Conflict("Уже есть похожая активная карточка. Уточни запись заново.")
+                restored.add(fid)
+            elif a.new_food and archive_matches(c, a.new_food):
+                raise Conflict("Похожая карточка появилась в каталоге. Уточни запись заново.")
+            elif a.new_food and a.new_food.nutrients.kcal is None:
                 raise ValueError("У нового блюда нет калорийности")
         else:
             if (
@@ -338,6 +436,7 @@ def validate_plan(c, p, cr):
                 or a.entry_id in seen
                 or a.entry_id not in cr["entry_revisions"]
                 or a.new_food
+                or a.restore_food_id
             ):
                 raise ValueError("Нет однозначной исходной записи")
             seen.add(a.entry_id)
@@ -353,6 +452,7 @@ def validate_plan(c, p, cr):
             and a.food_id
             and (
                 a.food_id not in cr["food_ids"]
+                or getfood(c, a.food_id).get("archived")
                 or hashlib.sha256(enc(getfood(c, a.food_id)).encode()).hexdigest()
                 != cr["food_ids"][a.food_id]
             )
@@ -364,6 +464,15 @@ def validate_plan(c, p, cr):
 def descriptions(c, p):
     out = []
     for a in p.actions:
+        restore = {}
+        if a.restore_food_id:
+            card = getfood(c, a.restore_food_id)
+            _, added = archive_match.enrichment(card, a.new_food)
+            restore = {
+                "archive_name": card["name"],
+                "archive_added": added,
+                "archive_base": card["base_qty"],
+            }
         if a.new_food:
             n, u = a.new_food.name, a.new_food.unit
         elif a.entry_id:
@@ -379,7 +488,8 @@ def descriptions(c, p):
                 "quantity": a.quantity,
                 "unit": u,
                 "day": a.day.isoformat(),
-                "estimated_new": a.new_food is not None,
+                "estimated_new": a.new_food is not None and not a.restore_food_id,
+                **restore,
             }
         )
     return out
@@ -420,7 +530,11 @@ def commit(c, jid):
             )
         else:
             fid = a.food_id
-            if a.new_food:
+            if a.restore_food_id:
+                fid = a.restore_food_id
+                doc, _ = archive_match.enrichment(getfood(c, fid), a.new_food)
+                c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(doc), fid))
+            elif a.new_food:
                 f = a.new_food
                 fid = f"food-{jid}:{idx}"
                 food_save(
@@ -501,6 +615,10 @@ async def process_one(store, settings, ask=codex.via_socket):
         with store.open(write=True) as c:
             if c.execute("SELECT state FROM jobs WHERE id=?", (jid,)).fetchone()[0] != "working":
                 return True
+            try:
+                resolve_foods(c, p, refs)
+            except archive_match.Clarification as err:
+                p = Plan(mode="clarify", message=str(err), actions=[])
             validate_plan(c, p, refs)
             desc = descriptions(c, p)
             state = {"record": "review", "clarify": "clarify", "answer": "answer"}[p.mode]

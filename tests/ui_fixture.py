@@ -206,6 +206,27 @@ def main():
                         }
                     ],
                 }
+            if ctx["request"].startswith("Тест восстановления: "):
+                name = ctx["request"].split(": ", 1)[1]
+                target = next(c for c in ctx["archived_candidates"] if c["name"] == name)
+                return {
+                    "mode": "record",
+                    "message": "Проверь карточку.",
+                    "actions": [
+                        {
+                            "kind": "add",
+                            "day": ctx["selected_day"],
+                            "quantity": 25,
+                            "restore_food_id": target["id"],
+                            "new_food": {
+                                "name": name,
+                                "unit": "g",
+                                "base_qty": 100,
+                                "nutrients": {"sat_fat": 2, "fiber": 4},
+                            },
+                        }
+                    ],
+                }
             if ctx["request"] == "Тест нового вопроса":
                 assert not history
                 return {"mode": "answer", "message": "Независимый вопрос", "actions": []}
