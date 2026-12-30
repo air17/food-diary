@@ -1,6 +1,10 @@
 """Real UI, HTTP and registered worker; emulate OS permission/display and push transport in CI."""
 
 import os
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -97,5 +101,33 @@ def run(origin):
         browser.close()
 
 
+def run_isolated():
+    # Keep these two additional logins away from the real login limiter exercised
+    # by the shared smoke/goal journeys. The fixture creates a throwaway database.
+    port = 8769
+    origin = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([sys.executable, "-m", "tests.ui_fixture", "--port", str(port)])
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                raise RuntimeError("Reminder fixture failed to start")
+            try:
+                with urlopen(origin + "/healthz", timeout=1) as r:
+                    if r.status == 200:
+                        break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("Reminder fixture did not become ready")
+        run(origin)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
 if __name__ == "__main__":
-    run(os.environ.get("PORTION_UI_ORIGIN", "http://127.0.0.1:8766"))
+    run_isolated()
