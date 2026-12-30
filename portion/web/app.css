@@ -1159,3 +1159,12 @@ portion-install { display: block; }
 .plan-layout .stack>section:last-child {grid-area:advice}
 .plan-metric {border-radius:.65rem;padding:.65rem .8rem;margin-top:.4rem;border:0}
 @media(max-width:800px){.plan-layout{grid-template-areas:"list" "balance" "advice"}}
+
+/* Make the quantity being logged explicit without hiding the label basis. */
+.catalog-portion { margin: .65rem 0 .35rem; font-weight: 650; color: var(--forest); }
+.portion-other { margin: 0 0 .5rem; }
+.portion-picker-name { display: grid; gap: .3rem; min-width: 0; overflow-wrap: anywhere; }
+.portion-options { display: grid; gap: .4rem; }
+.portion-options .row { flex-wrap: wrap; gap: .4rem; }
+.serving-choice[aria-pressed=true] { border-color: var(--forest); background: var(--soft); font-weight: 650; }
+.portion-preview { display: block; border-radius: 10px; padding: .65rem .8rem; background: var(--soft); color: var(--forest); font-weight: 650; }

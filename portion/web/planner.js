@@ -2,7 +2,7 @@
 import {clockSnapshot} from "./diary-clock.js";
 
 export function makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTone,shortDate,longDate,
-  field,quantityField,readQuantity,formend,modalOpen,box,modal,shell,btn,key,active,toast}) {
+  field,quantityField,portionFields,portionSummary,readQuantity,formend,modalOpen,box,modal,shell,btn,key,active,toast}) {
   let view, advice, request="", revision=0, mutation=null, adviceFlight=null, lastDay, sequence=0;
   const path = day => "/api/planner/" + encodeURIComponent(day);
   const ks = Object.keys(labels);
@@ -55,7 +55,7 @@ export function makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTo
     const results=input.parentNode.querySelector("#plan-foods"), q=input.value;
     const r=await api("/api/foods?scope=active&limit=25&q="+encodeURIComponent(q));
     if(!input.isConnected||input.value!==q) return;
-    results.innerHTML=r.items.map(f=>btn("plan-food",'<span>'+h(f.name)+'</span><small>'+fmt(f.base_qty)+' '+units[f.unit]+'</small>',"historyrow between",'data-id="'+h(f.id)+'"')).join("")||'<p class="miniText">Ничего не найдено.</p>';
+    results.innerHTML=r.items.map(f=>btn("plan-food",'<span class="portion-picker-name">'+h(f.name)+'<small class="miniText">'+portionSummary(f)+'</small></span>',"historyrow between",'data-id="'+h(f.id)+'"')).join("")||'<p class="miniText">Ничего не найдено.</p>';
   }
   async function mutate(url,method,body) {
     if(mutation)return;
@@ -82,7 +82,7 @@ export function makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTo
     if(a==="plan-food"){
       const before=box.querySelector("#plan-search"), f=await api("/api/food/"+encodeURIComponent(b.dataset.id));
       if(!before?.isConnected||!modal.open||!active())return;
-      modalOpen('<form class="form" id="plan-food-form" data-food="'+h(f.id)+'" data-id="'+key()+'"><h2>'+h(f.name)+'</h2>'+quantityField(f.unit,f.unit==="pc"?1:f.base_qty)+formend("Добавить в план")+'</form>');
+      modalOpen('<form class="form" id="plan-food-form" data-food="'+h(f.id)+'" data-id="'+key()+'"><h2>'+h(f.name)+'</h2>'+portionFields(f)+formend("Добавить в план")+'</form>');
     }
     if(a==="plan-custom")custom();
     if(a==="plan-suggest"&&advice)custom(advice.options[Number(b.dataset.index)]);
