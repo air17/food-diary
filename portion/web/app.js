@@ -667,7 +667,7 @@ window.addEventListener("focus", watchGoalClock);
 watchGoalClock();
 
 const planner=makePlanner({api,h,fmt,nt,unit,units,labels,goal,goalLine,goalTone,shortDate,longDate,
-  field:(...args)=>field(...args),quantityField:(...args)=>quantityField(...args),portionFields,portionSummary,readQuantity,formend:(...args)=>formend(...args),
+  field:(...args)=>field(...args),quantityField:(...args)=>quantityField(...args),portionFields,portionSummary,initialQuantity,validQuantity,readQuantity,formend:(...args)=>formend(...args),
   modalOpen,box,modal,shell,btn,key,active:()=>S.page==="planner" && !!S.csrf,toast});
 let pendingProfileWrite = null, pendingFiberWrite = null;
 async function show(page = S.page, rollover = false) {
@@ -1060,8 +1060,8 @@ async function handleAct(b) {
     const el = form?.elements.quantity;
     if (!el) return;
     el.value = b.dataset.qty;
+    el.dispatchEvent(new Event("input",{bubbles:true}));
     el.setAttribute("data-replace-amount", "");
-    refreshPortionPreview(form);
     return;
   }
   if (a === "labelphoto") {
