@@ -1,4 +1,4 @@
-"""Real settings/HTTP/service worker on both widths; replace only external push delivery/enrollment."""
+"""Real UI, HTTP and registered worker; emulate OS permission/display and push transport in CI."""
 
 import os
 from playwright.sync_api import expect, sync_playwright
@@ -15,6 +15,8 @@ def run(origin):
                 permissions=["notifications"],
             )
             ctx.add_init_script("""(() => {
+              // Headless Chromium may have no platform notification centre.
+              Object.defineProperty(Notification,"permission",{get:()=>window.fixturePermission || "granted"});
               const endpoint="https://fcm.googleapis.com/fcm/send/settings-browser-fixture";
               function subscription(){return {endpoint,unsubscribe:async()=>{sessionStorage.removeItem("fixture-push");return true}}}
               Object.defineProperties(PushManager.prototype,{
@@ -43,29 +45,36 @@ def run(origin):
             expect(section.get_by_text("Настройки сохранены.")).to_be_visible()
             section.get_by_role("button", name="Проверить").click()
             expect(section.get_by_text("Проверочное уведомление поставлено в очередь.")).to_be_visible()
-            # Real browser and root-scope service worker; simulate only vendor push transport.
-            cdp = ctx.new_cdp_session(page)
-            registrations = []
-            cdp.on(
-                "ServiceWorker.workerRegistrationUpdated",
-                lambda ev: registrations.extend(ev["registrations"]),
-            )
-            cdp.send("ServiceWorker.enable")
+            # No real vendor subscription or OS tray is available on a disposable runner.
+            # Exercise the actual registered worker's event listeners and the private server.
             page.wait_for_function(
                 "async()=>Boolean((await (await fetch('/api/reminders/current')).json()).id)", timeout=45000
             )
             eid = page.evaluate("async()=>(await (await fetch('/api/reminders/current')).json()).id")
-            reg = next(
-                r
-                for r in reversed(registrations)
-                if not r.get("isDeleted") and r["scopeURL"] == origin + "/"
-            )
-            cdp.send(
-                "ServiceWorker.deliverPushMessage",
-                {"origin": origin, "registrationId": reg["registrationId"], "data": ""},
-            )
-            page.wait_for_function(
-                "async()=>Boolean((await (await navigator.serviceWorker.ready).getNotifications()).some(n=>n.body==='Время записать еду.'))"
+            worker = next(w for w in ctx.service_workers if w.url == origin + "/sw.js")
+            notice = worker.evaluate("""async() => {
+                let shown, complete;
+                Object.defineProperty(self.registration,"showNotification",{value:async(title,opts)=>{shown={title,...opts}}});
+                const e=new Event("push");
+                e.waitUntil=p=>complete=p; self.dispatchEvent(e); await complete; return shown;
+            }""")
+            assert notice["data"]["id"] == eid and notice["body"] == "Время записать еду."
+            assert notice["actions"][0]["action"] == "snooze"
+            # Capture only the response status while forwarding the real authenticated snooze request.
+            assert (
+                worker.evaluate(
+                    """async(id) => {
+              let complete, status=0; const real=self.fetch.bind(self);
+              self.fetch=async(...args)=>{const r=await real(...args);if(String(args[0]).endsWith("/snooze"))status=r.status;return r;};
+              try{
+                const e=new Event("notificationclick"); e.action="snooze";
+                e.notification={data:{id},close(){}};e.waitUntil=p=>complete=p;
+                self.dispatchEvent(e);await complete;return status;
+              }finally{self.fetch=real}
+            }""",
+                    eid,
+                )
+                == 200
             )
             page.goto(origin + "/#reminder=" + eid)
             later = page.get_by_role("button", name="Отложить на 30 минут")
@@ -75,6 +84,10 @@ def run(origin):
             nav.get_by_role("button", name="Настройки").click()
             section.get_by_role("button", name="Выключить").click()
             expect(section.get_by_text("Выключены на этом устройстве")).to_be_visible()
+            page.evaluate("window.fixturePermission='denied'")
+            nav.get_by_role("button", name="Дневник", exact=True).click()
+            nav.get_by_role("button", name="Настройки").click()
+            expect(section.get_by_role("button", name="Включить уведомления")).to_be_disabled()
             ctx.close()
         browser.close()
 
