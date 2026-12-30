@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 from . import codex, fiber_routes, labels, planner
 from .daytime import bridge_dates, checked_zone, local_day
 from .pwa import pwa_routes
-from .commands import commit, loop, safe_job, submit
+from .commands import RESETTABLE_STATES, commit, loop, safe_job, submit
 from .db import (
     Conflict,
     Missing,
@@ -499,19 +499,21 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
             return submit(c, cmd, current_zone(req, read_profile(c)))
 
     @app.get("/api/commands", dependencies=private)
-    def cmds(limit: int = Query(12, ge=1, le=60)):
+    def cmds(limit: int = Query(12, ge=1, le=60), day: date | None = None):
         with store.open() as c:
+            rows = (
+                c.execute("SELECT id FROM jobs WHERE day=? ORDER BY rowid DESC LIMIT ?", (str(day), limit))
+                if day is not None
+                else c.execute("SELECT id FROM jobs ORDER BY rowid DESC LIMIT ?", (limit,))
+            )
             return {
-                "items": [
-                    safe_job(c, r[0])
-                    for r in c.execute("SELECT id FROM jobs ORDER BY rowid DESC LIMIT ?", (limit,))
-                ]
+                "items": [safe_job(c, r[0], include_history=day is not None and limit == 1) for r in rows]
             }
 
     @app.get("/api/commands/{jid}", dependencies=private)
     def cmd_get(jid: str):
         with store.open() as c:
-            return safe_job(c, jid)
+            return safe_job(c, jid, include_history=True)
 
     @app.post("/api/commands/{jid}/apply", dependencies=private)
     def cmd_apply(jid: str):
@@ -522,7 +524,7 @@ def make_app(settings=None, ask=codex.via_socket, worker=True):
     def cmd_discard(jid: str):
         with store.open(write=True) as c:
             j = safe_job(c, jid)
-            if j["state"] not in ("review", "queued", "discarded"):
+            if j["state"] not in RESETTABLE_STATES:
                 raise Conflict("Запрос уже обработан")
             c.execute("UPDATE jobs SET state='discarded',updated=? WHERE id=?", (now(), jid))
             return safe_job(c, jid)

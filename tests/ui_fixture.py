@@ -170,6 +170,65 @@ def main():
                     "ingredients": "Тестовый состав",
                     "message": "Сверь основу и цифры",
                 }
+            history = ctx.get("conversation_history", [])
+            root = history[0]["request"] if history else ctx["request"]
+            if root.startswith("Тест диалога"):
+                match len(history):
+                    case 0:
+                        return {"mode": "clarify", "message": "Сколько порций?", "actions": []}
+                    case 1:
+                        assert ctx["request"] == "две"
+                        assert history[0]["response"] == "Сколько порций?"
+                        return {"mode": "clarify", "message": "С молоком?", "actions": []}
+                    case 2:
+                        assert [x["request"] for x in history] == [root, "две"]
+                        assert ctx["request"] == "без молока"
+                        status, amount = "assumed", 100
+                    case 3:
+                        assert [x["request"] for x in history] == [root, "две", "без молока"]
+                        assert history[-1]["draft_actions"][0]["quantity"] == 100
+                        assert ctx["request"] == "нет, 75 г"
+                        status, amount = "confirmed", 75
+                    case _:
+                        raise AssertionError("Unexpected dialogue")
+                return {
+                    "mode": "record",
+                    "message": "Проверка порции",
+                    "actions": [
+                        {
+                            "kind": "add",
+                            "food_id": "demo-oats",
+                            "day": ctx["selected_day"],
+                            "quantity": amount,
+                            "meal": "Завтрак",
+                            "status": status,
+                            "note": "",
+                        }
+                    ],
+                }
+            if ctx["request"] == "Тест нового вопроса":
+                assert not history
+                return {"mode": "answer", "message": "Независимый вопрос", "actions": []}
+            if ctx["request"] == "Тест позднего ответа":
+                assert not history
+                import asyncio
+
+                await asyncio.sleep(2)
+                return {
+                    "mode": "record",
+                    "message": "Поздний ответ",
+                    "actions": [
+                        {
+                            "kind": "add",
+                            "food_id": "demo-oats",
+                            "day": ctx["selected_day"],
+                            "quantity": 50,
+                            "meal": "Завтрак",
+                            "status": "confirmed",
+                            "note": "",
+                        }
+                    ],
+                }
             if "сколько" in ctx["request"].lower():
                 return {
                     "mode": "answer",

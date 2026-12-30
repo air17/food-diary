@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, csrf TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, req_key TEXT NOT NULL UNIQUE, day TEXT NOT NULL, text TEXT NOT NULL, reply_to TEXT, state TEXT NOT NULL,
  plan TEXT, ctx TEXT, result TEXT, error TEXT, created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state,created);
+CREATE INDEX IF NOT EXISTS jobs_reply ON jobs(reply_to);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, entry TEXT, before TEXT, after TEXT, job TEXT);
 PRAGMA user_version=1;
 """

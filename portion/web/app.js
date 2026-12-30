@@ -30,6 +30,8 @@ const S = {
   queries: new Map(),
   serial: 0,
   reply: null,
+  submittingCommand: false,
+  resettingCommand: false,
 };
 const labels = {
   kcal: "Энергия",
@@ -314,8 +316,23 @@ function shortcuts() {
       .join("") || '<p class="miniText">Добавь первое блюдо в каталог.</p>'
   }${btn("nav", "Открыть каталог", "plainlink", 'data-page="catalog"')}</section>`;
 }
+const continuationStates = ["clarify", "answer", "review", "failed"];
+const unfinishedStates = ["queued", "working", ...continuationStates];
+const continuation = () => continuationStates.includes(S.job?.state) ? S.job : null;
+const commandPending = () => S.submittingCommand || S.resettingCommand || ["queued", "working"].includes(S.job?.state);
+const phrasePlaceholder = () => S.job?.state === "clarify" ? "Ответь на уточнение…" :
+  continuation() ? "Продолжи вопрос или уточни запись…" :
+  "Например: кофе и четыре сырника. Или: сколько белка осталось?";
+function syncComposerControls() {
+  const phrase = root.querySelector("#phrase");
+  if (phrase) phrase.placeholder = phrasePlaceholder();
+  const send = root.querySelector('#inputForm [type="submit"]');
+  if (send) send.disabled = commandPending();
+  const reset = root.querySelector('[data-action="newquestion"]');
+  if (reset) reset.disabled = S.submittingCommand || S.resettingCommand;
+}
 function composer() {
-  return `<section class="card composer"><div class="between"><h2>Что добавить?</h2><span class="pill">Codex</span></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="Например: кофе и четыре сырника. Или: сколько белка осталось?">${h(S.draft)}</textarea><div class="between"><div class="row">${btn("manual", "Вручную", "quiet")}${btn("labelphoto", "Фото этикетки", "quiet")}</div><button class="primary" type="submit">${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
+  return `<section class="card composer"><div class="between composer-head"><h2>Что добавить?</h2><div class="row"><span class="pill">Codex</span>${btn("newquestion", "Новый вопрос", "quiet", 'aria-label="Новый вопрос"')}</div></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="${h(phrasePlaceholder())}">${h(S.draft)}</textarea><div class="between"><div class="row">${btn("manual", "Вручную", "quiet")}${btn("labelphoto", "Фото этикетки", "quiet")}</div><button class="primary" type="submit" ${commandPending() ? "disabled" : ""}>${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
 }
 const stlabel = {
   queued: "В очереди",
@@ -326,19 +343,24 @@ const stlabel = {
   clarify: "Нужно уточнение",
   failed: "Не записано",
   discarded: "Отменено",
+  continued: "Продолжено",
   undone: "Запись отменена",
 };
 function jobView(j) {
   if (!j) return "";
   let status = j.state;
   const opts = idAttr("id", j.id);
+  const history = j.conversation?.length
+    ? '<details class="dialogue-history"><summary>Предыдущие сообщения (' + j.conversation.length + ')</summary>' +
+      j.conversation.map(turn => '<div class="dialogue-turn"><p><b>Ты:</b> ' + h(turn.request) + '</p><p><b>Codex:</b> ' + h(turn.response) + '</p></div>').join("") + '</details>'
+    : "";
   const lines = (j.actions ?? [])
     .map(
       (a) =>
-        `<li>${(status === "review" ? { add: "Добавить", update: "Изменить", remove: "Удалить" } : { add: "Добавлено", update: "Изменено", remove: "Удалено" })[a.kind]}: ${h(a.name)}${a.quantity != null ? " · " + fmt(a.quantity) + " " + h(units[a.unit] ?? a.unit) : ""} · ${shortDate(a.day)}${a.estimated_new ? " · оценка" : ""}</li>`,
+        `<li>${(["review","continued","discarded"].includes(status) ? { add: "Добавить", update: "Изменить", remove: "Удалить" } : { add: "Добавлено", update: "Изменено", remove: "Удалено" })[a.kind]}: ${h(a.name)}${a.quantity != null ? " · " + fmt(a.quantity) + " " + h(units[a.unit] ?? a.unit) : ""} · ${shortDate(a.day)}${a.estimated_new ? " · оценка" : ""}</li>`,
     )
     .join("");
-  return `<div class="notice ${status === "failed" ? "err" : ""}"><strong>${h(stlabel[status] ?? status)}</strong>${j.error ? "<p>" + h(j.error) + "</p>" : ""}${["answer", "clarify", "review"].includes(status) && j.message ? "<p>" + h(j.message) + "</p>" : ""}${lines ? '<ul class="reviewlist">' + lines + "</ul>" : ""}<div class="row">${status === "review" ? btn("confirmjob", "Записать", "primary", opts) + btn("discardjob", "Не записывать", "quiet", opts) : ""}${status === "queued" ? btn("discardjob", "Отменить", "quiet", opts) : ""}${status === "applied" ? btn("undojob", "Отменить запись", "quiet", opts) : ""}${status === "clarify" ? btn("clarify", "Ответить на уточнение", "btn", opts) : ""}</div></div>`;
+  return `<div class="notice ${status === "failed" ? "err" : ""}"><strong>${h(stlabel[status] ?? status)}</strong>${history}${j.error ? "<p>" + h(j.error) + "</p>" : ""}${["answer", "clarify", "review", "continued"].includes(status) && j.message ? "<p>" + h(j.message) + "</p>" : ""}${lines ? '<ul class="reviewlist">' + lines + "</ul>" : ""}<div class="row">${status === "review" ? btn("confirmjob", "Записать", "primary", opts) + btn("discardjob", "Не записывать", "quiet", opts) : ""}${["queued","working"].includes(status) ? btn("discardjob", "Отменить", "quiet", opts) : ""}${status === "applied" ? btn("undojob", "Отменить запись", "quiet", opts) : ""}${status === "clarify" ? btn("clarify", "Ответить на уточнение", "btn", opts) : ""}</div></div>`;
 }
 function entryDetails(e, editable = true) {
   return `<div class="detail"><dl>${Object.keys(labels)
@@ -602,7 +624,7 @@ function refreshGoalSurfaces() {
 }
 let lastGoalPhase, goalClock;
 function busyWithDay() {
-  return modal.open || Boolean(S.draft.trim() || S.reply || ["queued","working","review","clarify"].includes(S.job?.state)) ||
+  return modal.open || Boolean(S.draft.trim() || unfinishedStates.includes(S.job?.state)) ||
     Boolean(root.querySelector('#inputForm [type="submit"]:disabled'));
 }
 function watchGoalClock() {
@@ -668,7 +690,7 @@ async function show(page = S.page, rollover = false) {
       api("/api/days/" + S.date),
       api("/api/series?end=" + S.date + "&days=7"),
       api("/api/foods?limit=6"),
-      api("/api/commands?limit=1"),
+      api("/api/commands?limit=1&day=" + encodeURIComponent(S.date)),
     ]);
     if (seq !== S.serial) return;
     S.d = d;
@@ -677,15 +699,17 @@ async function show(page = S.page, rollover = false) {
     S.job =
       j.items[0]?.day === S.date &&
       (j.items[0].id === S.activeJobId ||
-        ["queued", "working", "review", "clarify"].includes(j.items[0].state))
+        unfinishedStates.includes(j.items[0].state))
         ? j.items[0]
         : null;
+    S.activeJobId = S.job?.id ?? null;
     if (rollover && root.querySelector("#day-sections")) {
       // Preserve the actual input node, draft, focus and caret.
       refreshHeading(); refreshGoalSurfaces();
       root.querySelector("#day-sections").innerHTML = daySections(S.d);
       root.querySelector("#jobarea").innerHTML = jobView(S.job);
     } else diary();
+    syncComposerControls();
     if (S.job && ["queued", "working"].includes(S.job.state)) poll(S.job.id);
   } else if (page === "catalog") {
     let r = await api("/api/foods?limit=60&scope=" + S.catalogScope);
@@ -719,20 +743,21 @@ function historyDate(day, follow = false) {
   return show("diary");
 }
 async function poll(id) {
-  if (S.page !== "diary") return;
+  if (S.page !== "diary" || S.activeJobId !== id) return;
   try {
     let j = await api("/api/commands/" + id);
-    if (S.page !== "diary") return;
+    if (S.page !== "diary" || S.activeJobId !== id || S.resettingCommand) return;
     S.job = j;
     let ar = document.querySelector("#jobarea");
     if (ar) ar.innerHTML = jobView(j);
-    if (["queued", "working"].includes(j.state))
+    if (["queued", "working"].includes(j.state)) {
+      syncComposerControls();
       timer = setTimeout(() => poll(id), 850);
-    else if (j.state === "applied") {
+    } else if (j.state === "applied") {
       const f = document.querySelector("#phrase");
       if (f) S.draft = f.value;
       await show("diary");
-    }
+    } else syncComposerControls();
   } catch (e) {
     toast(e.message);
   }
@@ -1131,27 +1156,61 @@ async function handleAct(b) {
     toast("Запись удалена");
     return show("diary");
   }
+  if (a === "newquestion") {
+    if (S.submittingCommand || S.resettingCommand) return;
+    if (unfinishedStates.includes(S.job?.state)) {
+      // Cancel the current draft/worker server-side so it cannot return on reload
+      // or commit automatically after the user started another question.
+      S.resettingCommand = true;
+      syncComposerControls();
+      try {
+        try {
+          await api("/api/commands/" + S.job.id + "/discard", "POST");
+        } catch (err) {
+          const latest = await api("/api/commands/" + S.job.id);
+          if (!["applied", "undone", "continued", "discarded"].includes(latest.state)) throw err;
+          if (latest.state === "applied") toast("Предыдущая запись уже сохранена");
+        }
+      } catch (err) {
+        S.resettingCommand = false;
+        if (["queued", "working"].includes(S.job?.state)) poll(S.job.id);
+        throw err;
+      } finally {
+        S.resettingCommand = false;
+        syncComposerControls();
+      }
+    }
+    clearTimeout(timer);
+    S.activeJobId = null;
+    S.job = null;
+    S.reply = null;
+    S.requestKey = null;
+    S.draft = "";
+    const phrase = root.querySelector("#phrase");
+    if (phrase) { phrase.value = ""; phrase.focus(); }
+    const area = root.querySelector("#jobarea");
+    if (area) area.innerHTML = "";
+    syncComposerControls();
+    if (S.pendingToday) watchGoalClock();
+    return;
+  }
   if (["confirmjob", "discardjob", "undojob"].includes(a)) {
     await api(
-      "/api/commands/" +
-        id +
-        "/" +
-        { confirmjob: "apply", discardjob: "discard", undojob: "undo" }[a],
+      "/api/commands/" + id + "/" + { confirmjob: "apply", discardjob: "discard", undojob: "undo" }[a],
       "POST",
     );
     toast(a === "confirmjob" ? "Записано" : "Отменено");
+    S.reply = null;
+    if (a === "discardjob") S.activeJobId = null;
     return show(S.page);
   }
   if (a === "clarify") {
     const j = await api("/api/commands/" + id);
+    if (!continuationStates.includes(j.state)) return show("diary");
     S.followToday = false; S.pendingToday = false;
     S.date = j.day;
-    S.reply = j;
-    S.draft = "";
     await show("diary");
-    const el = document.querySelector("#phrase");
-    el.placeholder = "Ответ на уточнение: " + j.message;
-    el.focus();
+    root.querySelector("#phrase")?.focus();
     return;
   }
   if (a === "bridgekey") {
@@ -1277,26 +1336,40 @@ async function submitForm(ev) {
     if (form.id === "inputForm") {
       const el = document.querySelector("#phrase"),
         text = el.value.trim();
-      if (!text) return;
-      const fingerprint = [S.date, S.reply?.id ?? "", text].join("|");
+      if (!text || commandPending()) return;
+      const day = S.date;
+      const parent = continuation();
+      const replyTo = parent?.id ?? null;
+      const fingerprint = [S.date, replyTo ?? "", text].join("|");
       if (S.requestKey?.fingerprint !== fingerprint)
         S.requestKey = { fingerprint, key: key() };
-      const j = await api("/api/commands", "POST", {
-        text,
-        day: S.date,
-        submitted_at: new Date().toISOString(),
-        key: S.requestKey.key,
-        reply_to: S.reply?.id ?? null,
-      });
-      S.job = j;
-      S.activeJobId = j.id;
-      S.draft = "";
-      S.reply = null;
-      S.requestKey = null;
-      el.value = "";
-      document.querySelector("#jobarea").innerHTML = jobView(j);
-      clearTimeout(timer);
-      await poll(j.id);
+      S.submittingCommand = true;
+      syncComposerControls();
+      try {
+        const j = await api("/api/commands", "POST", {
+          text,
+          day,
+          submitted_at: new Date().toISOString(),
+          key: S.requestKey.key,
+          reply_to: replyTo,
+        });
+        if (S.page !== "diary" || S.date !== day) {
+          S.draft = ""; S.requestKey = null;
+          return;
+        }
+        S.job = j;
+        S.activeJobId = j.id;
+        S.draft = "";
+        S.reply = null;
+        S.requestKey = null;
+        el.value = "";
+        root.querySelector("#jobarea").innerHTML = jobView(j);
+        clearTimeout(timer);
+        await poll(j.id);
+      } finally {
+        S.submittingCommand = false;
+        syncComposerControls();
+      }
       return;
     }
     if (form.id === "portionForm" || form.id === "editForm") {
@@ -1422,6 +1495,7 @@ async function submitForm(ev) {
     formError(form, e);
   } finally {
     if (submit && submit.isConnected) submit.disabled = false;
+    if (form.id === "inputForm") syncComposerControls();
     if (S.pendingToday) watchGoalClock();
   }
 }
