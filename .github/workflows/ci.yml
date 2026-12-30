@@ -65,3 +65,4 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for i in {1..50}; do curl -fsS http://127.0.0.1:8767/healthz >/dev/null && break; sleep .3; done
           PORTION_UI_ORIGIN=http://127.0.0.1:8767 python -m tests.rollover_browser
+          PORTION_UI_ORIGIN=http://127.0.0.1:8767 python -m tests.planner_browser
