@@ -112,6 +112,32 @@ def run(origin):
             assert "503" in checks and "ready" in checks
             assert len(posts) == 1
             expect(p.locator(".entryline")).to_have_count(1)
+            # Exercise the actual archive review, cancel and apply controls from the diary.
+            p.unroute("**/api/commands/*")
+            reset.click()
+            name = "Тестовые крекеры " + day
+            fid = "archived-" + day
+            assert p.evaluate(
+                """async ([name,id])=>{
+              const {csrf}=await fetch('/api/session').then(r=>r.json());
+              return (await fetch('/api/foods',{method:'POST',
+                headers:{'Content-Type':'application/json','x-csrf-token':csrf},
+                body:JSON.stringify({name,id,archived:true,unit:'g',base_qty:100,
+                  nutrients:{kcal:380,protein:7,fat:10,carbs:64}})})).ok;
+            }""",
+                [name, fid],
+            )
+            ask("Тест восстановления: " + name, "Проверь перед записью")
+            expect(area).to_contain_text("Вернуть из архива: " + name)
+            expect(area).to_contain_text("Насыщенные жиры ≈2 г")
+            expect(area).to_contain_text("Клетчатка ≈4 г")
+            reset.click()
+            expect(area).to_be_empty()
+            expect(p.locator(".entryline")).to_have_count(1)
+            ask("Тест восстановления: " + name, "Проверь перед записью")
+            area.get_by_role("button", name="Записать", exact=True).click()
+            expect(area).to_contain_text("Возвращена: " + name)
+            expect(p.locator(".entryline")).to_have_count(2)
             assert not errors, errors
             ctx.close()
         browser.close()
