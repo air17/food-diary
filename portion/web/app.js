@@ -109,8 +109,8 @@ const btn = (a, t, cls = "btn", attrs = "") =>
   `<button type="button" class="${cls}" data-action="${a}" ${attrs}>${t}</button>`;
 const idAttr = (k, id) => `data-${k}="${h(id)}"`;
 const bgs = ["a", "b", "c"];
-let timer = 0,
-  toastTimer = 0,
+let commandWatch = null;
+let toastTimer = 0,
   searchTimer = 0;
 function toast(t) {
   const v = document.querySelector("#toast");
@@ -118,8 +118,8 @@ function toast(t) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (v.textContent = ""), 3600);
 }
-async function api(url, method = "GET", data) {
-  const opts = { method, credentials: "same-origin", headers: {"X-Device-Timezone": deviceZone()} };
+async function api(url, method = "GET", data, signal) {
+  const opts = { method, signal, credentials: "same-origin", headers: {"X-Device-Timezone": deviceZone()} };
   if (method !== "GET") {
     opts.headers["X-CSRF-Token"] = S.csrf;
     if (data !== undefined) {
@@ -128,22 +128,22 @@ async function api(url, method = "GET", data) {
     }
   }
   const res = await fetch(url, opts);
+  if (res.status === 401 && url !== "/api/login" && url !== "/api/device") {
+    S.csrf = "";
+    login();
+  }
   let obj;
   try {
     obj = await res.json();
   } catch {
-    throw Error("Сервер не ответил в формате дневника.");
+    throw Object.assign(Error("Сервер не ответил в формате дневника."), {status: res.status});
   }
   if (!res.ok) {
-    if (res.status === 401 && url != "/api/login" && url != "/api/device") {
-      S.csrf = "";
-      login();
-    }
-    throw Error(
+    throw Object.assign(Error(
       typeof obj.detail === "string"
         ? obj.detail
         : "Не удалось выполнить запрос.",
-    );
+    ), {status: res.status});
   }
   return obj;
 }
@@ -168,7 +168,7 @@ function shell(s) {
 }
 let passwordEnabled = false;
 function login(code = "") {
-  clearTimeout(timer);
+  stopCommandWatch();
   root.removeAttribute("aria-busy");
   if (code || !passwordEnabled) {
     root.innerHTML = `<div class="login"><div class="loginbox">${brand()}<div><h1>Твой дневник</h1><p class="muted small">${code ? "Сохрани ключ только в своём браузере. Он откроет доступ ко всему дневнику на год. В приватном режиме ключ не сохранится." : "Для входа открой одноразовую ссылку в этом браузере."}</p></div>${code ? '<button class="primary" id="claim">Сохранить ключ</button>' : ''}<p class="errorline" role="alert"></p></div></div>`;
@@ -360,7 +360,7 @@ function jobView(j) {
         `<li>${(["review","continued","discarded"].includes(status) ? { add: "Добавить", update: "Изменить", remove: "Удалить" } : { add: "Добавлено", update: "Изменено", remove: "Удалено" })[a.kind]}: ${h(a.name)}${a.quantity != null ? " · " + fmt(a.quantity) + " " + h(units[a.unit] ?? a.unit) : ""} · ${shortDate(a.day)}${a.estimated_new ? " · оценка" : ""}</li>`,
     )
     .join("");
-  return `<div class="notice ${status === "failed" ? "err" : ""}"><strong>${h(stlabel[status] ?? status)}</strong>${history}${j.error ? "<p>" + h(j.error) + "</p>" : ""}${["answer", "clarify", "review", "continued"].includes(status) && j.message ? "<p>" + h(j.message) + "</p>" : ""}${lines ? '<ul class="reviewlist">' + lines + "</ul>" : ""}<div class="row">${status === "review" ? btn("confirmjob", "Записать", "primary", opts) + btn("discardjob", "Не записывать", "quiet", opts) : ""}${["queued","working"].includes(status) ? btn("discardjob", "Отменить", "quiet", opts) : ""}${status === "applied" ? btn("undojob", "Отменить запись", "quiet", opts) : ""}${status === "clarify" ? btn("clarify", "Ответить на уточнение", "btn", opts) : ""}</div></div>`;
+  return `<div class="notice ${status === "failed" ? "err" : ""}"><strong>${h(stlabel[status] ?? status)}</strong>${history}${j.error ? "<p>" + h(j.error) + "</p>" : ""}${["answer", "clarify", "review", "continued", "applied"].includes(status) && j.message ? "<p>" + h(j.message) + "</p>" : ""}${lines ? '<ul class="reviewlist">' + lines + "</ul>" : ""}<div class="row">${status === "review" ? btn("confirmjob", "Записать", "primary", opts) + btn("discardjob", "Не записывать", "quiet", opts) : ""}${["queued","working"].includes(status) ? btn("discardjob", "Отменить", "quiet", opts) : ""}${status === "applied" ? btn("undojob", "Отменить запись", "quiet", opts) : ""}${status === "clarify" ? btn("clarify", "Ответить на уточнение", "btn", opts) : ""}</div></div>`;
 }
 function entryDetails(e, editable = true) {
   return `<div class="detail"><dl>${Object.keys(labels)
@@ -673,7 +673,7 @@ let pendingProfileWrite = null, pendingFiberWrite = null;
 async function show(page = S.page, rollover = false) {
   const seq = ++S.serial;
   S.page = page;
-  clearTimeout(timer);
+  stopCommandWatch();
   if (pendingProfileWrite || pendingFiberWrite) {
     // Navigation owns the destination. A pending save only updates the shared data.
     await Promise.allSettled([pendingProfileWrite, pendingFiberWrite]); // The submit handlers report failures.
@@ -742,24 +742,79 @@ function historyDate(day, follow = false) {
   S.requestKey = null;
   return show("diary");
 }
-async function poll(id) {
-  if (S.page !== "diary" || S.activeJobId !== id) return;
+// Poll only the accepted command ID. A temporary outage must never resubmit a meal.
+function stopCommandWatch() {
+  const w = commandWatch;
+  commandWatch = null;
+  if (w) { clearTimeout(w.timer); w.controller?.abort(); }
+}
+function watching(w) {
+  return commandWatch === w && S.page === "diary" && S.activeJobId === w.id && !!S.csrf;
+}
+function poll(id) {
+  stopCommandWatch();
+  const w = {id, timer: 0, failures: 0, controller: null};
+  commandWatch = w;
+  checkCommand(w);
+}
+function resumeCommand() {
+  const w = commandWatch;
+  if (w && watching(w) && !document.hidden && !w.controller) {
+    clearTimeout(w.timer);
+    checkCommand(w);
+  }
+}
+document.addEventListener("visibilitychange", resumeCommand);
+for (const event of ["focus", "online", "pageshow"]) window.addEventListener(event, resumeCommand);
+async function checkCommand(w) {
+  if (!watching(w) || document.hidden || S.resettingCommand || w.controller) return;
+  const controller = new AbortController();
+  w.controller = controller;
+  // Bound this status GET, not Codex execution or the whole polling session.
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  let next = 0;
   try {
-    let j = await api("/api/commands/" + id);
-    if (S.page !== "diary" || S.activeJobId !== id || S.resettingCommand) return;
+    const j = await api("/api/commands/" + w.id, "GET", undefined, controller.signal);
+    if (!watching(w) || S.resettingCommand) return;
+    const changed = S.job?.state !== j.state || w.failures > 0;
+    w.failures = 0;
     S.job = j;
-    let ar = document.querySelector("#jobarea");
-    if (ar) ar.innerHTML = jobView(j);
+    const area = root.querySelector("#jobarea");
+    if (changed && area) area.innerHTML = jobView(j);
+    syncComposerControls();
     if (["queued", "working"].includes(j.state)) {
-      syncComposerControls();
-      timer = setTimeout(() => poll(id), 850);
-    } else if (j.state === "applied") {
-      const f = document.querySelector("#phrase");
-      if (f) S.draft = f.value;
-      await show("diary");
-    } else syncComposerControls();
+      next = 1000;
+    } else {
+      stopCommandWatch();
+      if (j.state === "applied") {
+        const f = root.querySelector("#phrase");
+        if (f) S.draft = f.value;
+        // The result is already visible even if refreshing today's totals fails.
+        show("diary").catch(e => toast(e.message));
+      }
+    }
   } catch (e) {
-    toast(e.message);
+    if (!watching(w) || S.resettingCommand) return;
+    const permanent = e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status);
+    const area = root.querySelector("#jobarea");
+    let hint = area?.querySelector(".poll-hint");
+    if (area && !hint) {
+      hint = document.createElement("p"); hint.className = "miniText poll-hint"; area.append(hint);
+    }
+    const message = permanent ? e.message : "Не удалось проверить ответ. Повторю автоматически, отправлять заново не нужно.";
+    if (hint && hint.textContent !== message) hint.textContent = message;
+    if (permanent) {
+      stopCommandWatch();
+      if (e.status === 404) {
+        S.job = null; S.activeJobId = null;
+        if (area) area.textContent = "Этот запрос больше не найден. Можно задать новый вопрос.";
+        syncComposerControls();
+      }
+    } else next = Math.min(30000, 1000 * 2 ** Math.min(++w.failures, 5));
+  } finally {
+    clearTimeout(timeout);
+    w.controller = null;
+    if (next && watching(w) && !document.hidden) w.timer = setTimeout(() => checkCommand(w), next);
   }
 }
 function modalOpen(html) {
@@ -1180,7 +1235,7 @@ async function handleAct(b) {
         syncComposerControls();
       }
     }
-    clearTimeout(timer);
+    stopCommandWatch();
     S.activeJobId = null;
     S.job = null;
     S.reply = null;
@@ -1364,8 +1419,7 @@ async function submitForm(ev) {
         S.requestKey = null;
         el.value = "";
         root.querySelector("#jobarea").innerHTML = jobView(j);
-        clearTimeout(timer);
-        await poll(j.id);
+        poll(j.id);
       } finally {
         S.submittingCommand = false;
         syncComposerControls();
