@@ -110,7 +110,7 @@ def journey(browser, mobile):
             expect(p.locator(".trend-reading")).to_contain_text("≈7,5")
             expect(p.locator("#trend-detail")).to_contain_text("+2,5 г по умолчанию")
             nav.get_by_role("button", name="Дневник", exact=True).click()
-            p.get_by_role("button", name="Вручную", exact=True).click()
+            p.get_by_role("button", name="Из списка", exact=True).click()
             p.locator("#picksearch").fill("Тестовые капсулы")
             p.locator("#pickerList button").filter(has_text="Тестовые капсулы").click()
             form = p.locator("#portionForm")

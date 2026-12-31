@@ -235,6 +235,31 @@ def audit(c, action, eid, prior, after, job=None):
     )
 
 
+def learn_serving(c, fid, quantity):
+    """Remember confirmed custom gram/millilitre amounts, not hypothetical meals."""
+    food = getfood(c, fid)
+    if food.get("archived") or food["unit"] not in ("g", "ml"):
+        return
+    amount = scalar(quantity)
+    if amount <= 0:
+        return
+    servings = food.setdefault("servings", [])
+    if (not servings and scalar(food["base_qty"]) == amount) or any(
+        scalar(s["quantity"]) == amount for s in servings
+    ):
+        return
+    # Keep manual portions unconditionally. Only learned history may rotate
+    # when the existing 30-option bound is reached.
+    if len(servings) >= 30:
+        oldest = next((i for i, s in enumerate(servings) if s.get("learned")), None)
+        if oldest is None:
+            return
+        servings.pop(oldest)
+    unit = {"g": "г", "ml": "мл"}[food["unit"]]
+    servings.append({"name": f"{amount:g} {unit}", "quantity": amount, "learned": True})
+    c.execute("UPDATE foods SET doc=? WHERE id=?", (enc(food), fid))
+
+
 def add_entry(c, e, job=None, *, from_archive=False):
     obj = raw_entry(c, e)
     eid = e.external_id
@@ -255,6 +280,8 @@ def add_entry(c, e, job=None, *, from_archive=False):
         "INSERT INTO entries(id,day,food,doc) VALUES(?,?,?,?)", (eid, obj["day"], e.food_id, enc(obj))
     )
     audit(c, "add", eid, None, obj, job)
+    if not from_archive and e.status == "confirmed":
+        learn_serving(c, e.food_id, e.quantity)
     return True
 
 
@@ -301,6 +328,8 @@ def edit_entry(c, eid, edit, job=None):
     obj["nutrients"] = ratio(prev["nutrients"], edit.quantity, prev["quantity"])
     c.execute("UPDATE entries SET doc=?,day=?,rev=rev+1 WHERE id=?", (enc(obj), obj["day"], eid))
     audit(c, "edit", eid, prev, obj, job)
+    if edit.status == "confirmed" and (prev["quantity"] != edit.quantity or prev["status"] != "confirmed"):
+        learn_serving(c, prev["food_id"], edit.quantity)
 
 
 def remove_entry(c, eid, rev, job=None):

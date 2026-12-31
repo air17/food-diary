@@ -34,7 +34,7 @@ def run(origin):
             nav = p.locator(".bottomnav" if mobile else ".side")
 
             def manual():
-                p.get_by_role("button", name="Вручную", exact=True).click()
+                p.get_by_role("button", name="Из списка", exact=True).click()
                 p.locator("#picksearch").fill("овсян")
                 p.locator("#pickerList button").filter(has_text="Овсяные хлопья").click()
                 return p.locator("#portionForm")

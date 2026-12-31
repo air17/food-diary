@@ -69,6 +69,7 @@ for line in sys.stdin:
                 "ingredients": None,
                 "nutrients": {"kcal": 300},
                 "estimated": [],
+                "servings": [{"name": "Упаковка", "quantity": 250, "unit": "g"}],
                 "message": "Сверь этикетку",
             }
         props = p["outputSchema"]["properties"]

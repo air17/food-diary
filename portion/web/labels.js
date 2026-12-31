@@ -4,7 +4,7 @@ const limit = 12 * 1024 * 1024;
 
 export function openLabel({ modalOpen, box, modal, csrf, review }) {
   modalOpen(`<form id="labelPhoto" class="form"><h2>Продукт по фото</h2>
-    <p class="miniText">Сфотографируй таблицу пищевой ценности. Если название не попало в кадр, напиши его ниже.</p>
+    <p class="miniText">Сфотографируй название, таблицу пищевой ценности и вес упаковки или порции. Если название не попало в кадр, напиши его ниже.</p>
     <label>Фото этикетки<input type="file" id="labelFile" accept="image/jpeg,image/png,image/webp"></label>
     <button class="quiet labelcamera" type="button" id="labelCameraButton">Снять на камеру</button><input id="labelCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden>
     <div id="labelPreview" hidden><img alt="Выбранная этикетка"><button type="button" class="quiet">Убрать фото</button></div>

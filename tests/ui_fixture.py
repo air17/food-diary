@@ -168,6 +168,7 @@ def main():
                     "nutrients": {"kcal": 235, "fat": 3.2},
                     "estimated": ["fat"],
                     "ingredients": "Тестовый состав",
+                    "servings": [{"name": "Упаковка", "quantity": 200, "unit": "g"}],
                     "message": "Сверь основу и цифры",
                 }
             history = ctx.get("conversation_history", [])

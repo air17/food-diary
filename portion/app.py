@@ -52,6 +52,7 @@ from .models import (
     Entry,
     EntryEdit,
     Food,
+    FoodEntry,
     Login,
     Model,
     Profile,
@@ -406,6 +407,22 @@ def make_app(settings=None, ask=codex.via_socket, worker=True, push_sender=remin
         with store.open(write=True) as c:
             food_save(c, f)
         return {"id": f.id}
+
+    @app.post("/api/foods/with-entry", dependencies=private)
+    def food_with_entry(data: FoodEntry, req: Request):
+        # The label review and serving selection precede this single transaction.
+        # If either write fails, neither a dangling card nor a diary entry remains.
+        with store.open(write=True) as c:
+            e = data.entry
+            if "x-device-timezone" in req.headers and not e.timezone:
+                e = e.model_copy(update={"timezone": current_zone(req, read_profile(c))})
+            if not c.execute("SELECT 1 FROM entries WHERE id=?", (e.external_id,)).fetchone():
+                food_save(c, data.food)
+                active_food(c, e.food_id)
+            elif getentry(c, e.external_id)["food_id"] != data.food.id:
+                raise Conflict("Запись уже существует для другой карточки.")
+            added = add_entry(c, e)
+            return {"added": added, "id": data.food.id, "entry": getentry(c, e.external_id)}
 
     @app.put("/api/foods/{fid}", dependencies=private)
     def edit_food(fid: str, data: EditedFood):

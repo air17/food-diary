@@ -1186,11 +1186,13 @@ portion-install { display: block; }
 .plan-reading b { font-size: .94rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .plan-reading .plan-unknown { font-weight: 400; color: var(--muted); font-size: .82rem; }
 .plan-controls { justify-content: flex-end; }
-#plan-foods .portion-picker-name { width: 100%; }
-#plan-foods .plan-readings { display: flex; flex-wrap: wrap; gap: .15rem .65rem; background: none; padding: 0; }
-#plan-foods .plan-reading { flex-direction: row; align-items: baseline; gap: .2rem; }
-#plan-foods .plan-reading b { font-size: .8rem; }
+#plan-foods .portion-picker-name, #pickerList .portion-picker-name { width: 100%; }
+#plan-foods .plan-readings, #pickerList .portion-readings { display: flex; flex-wrap: wrap; gap: .15rem .65rem; background: none; padding: 0; }
+#plan-foods .plan-reading, #pickerList .plan-reading { flex-direction: row; align-items: baseline; gap: .2rem; }
+#plan-foods .plan-reading b, #pickerList .plan-reading b { font-size: .8rem; }
 .plan-portion-detail:empty { display: none; }
 .reminder-banner{position:relative;z-index:5;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.65rem;margin:.5rem auto;max-width:48rem}
 .reminder-body input[type=time]{width:auto;min-width:9rem}
 .reminder-body .row{flex-wrap:wrap;margin-top:.5rem}
+
+@media (max-width: 430px) { #portionForm .portion-readings { grid-template-columns: repeat(2,minmax(0,1fr)); } }

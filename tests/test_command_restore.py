@@ -102,8 +102,10 @@ class CommandRestoreTests(unittest.TestCase):
         with self.s.open() as c:
             f = getfood(c, "sample-mango")
             self.assertFalse(f.get("archived"))
-            for k in ("aliases", "servings", "source", "base_qty", "unit", "name"):
+            for k in ("aliases", "source", "base_qty", "unit", "name"):
                 self.assertEqual(f[k], self.f[k])
+            self.assertEqual(f["servings"][:-1], self.f["servings"])
+            self.assertEqual(f["servings"][-1], {"name": "75 г", "quantity": 75, "learned": True})
             self.assertEqual((f["nutrients"]["protein"], f["nutrients"]["salt"]), (5, 0.2))
             self.assertEqual(set(f["estimated"]), {"salt", "sat_fat", "fiber"})
             self.assertEqual(c.execute("select count(*) from foods").fetchone()[0], 1)
