@@ -62,6 +62,8 @@ def run(origin):
             form = page.locator("#portionForm")
             expect(form.locator("input[name=quantity]")).to_have_value("50")
             expect(form.locator(".portion-preview")).to_have_text("Выбрано: 50 г · 150 ккал")
+            expect(form.locator('[data-nutrient="protein"] b')).to_have_text("5 г")
+            expect(form.locator('[data-nutrient="fiber"] b')).to_have_text("≈2 г")
             expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute(
                 "aria-pressed", "true"
             )
@@ -69,6 +71,8 @@ def run(origin):
             expect(form.locator(".portion-preview")).to_have_text("Укажи количество")
             form.locator("input[name=quantity]").fill("25")
             expect(form.locator(".portion-preview")).to_have_text("Выбрано: 25 г · 75 ккал")
+            expect(form.locator('[data-nutrient="protein"] b')).to_have_text("2,5 г")
+            expect(form.locator('[data-nutrient="fat"] b')).to_have_text("1,25 г")
             expect(form.get_by_role("button", name="Миска · 50 г")).to_have_attribute(
                 "aria-pressed", "false"
             )
@@ -77,6 +81,8 @@ def run(origin):
             # Archiving only hides the reusable card; its diary entry and edits survive.
             nav.get_by_role("button", name="Каталог").click()
             oats = page.locator(".catalog-card").filter(has_text="Овсяные хлопья")
+            expect(oats.locator(".catalog-portion")).to_have_text("Порция: 50 г · 150 ккал")
+            expect(oats.locator(".portion-other")).to_contain_text("25 г")
             oats.get_by_role("button", name="Изменить карточку").click()
             page.locator("#foodForm [name=archived]").check()
             page.locator("#foodForm button[type=submit]").click()
@@ -200,14 +206,30 @@ def run(origin):
             expect(page.locator("#foodForm [name=protein]")).to_have_value("")
             expect(page.locator("#foodForm [name=est][value=fat]")).to_be_checked()
             expect(page.locator("#foodForm [name=ingredients]")).to_have_value("Тестовый состав")
-            # Confirm draft manually; no meal should appear automatically.
+            # Photo recognition is read-only. Confirm the label, then the actually eaten portion.
+            expect(page.locator("#foodForm [name=servings]")).to_have_value("Упаковка = 200")
             name = "Этикетка " + label
             page.locator("#foodForm [name=name]").fill(name)
             page.locator("#foodForm button[type=submit]").click()
-            page.locator("#searchfood").fill(name)
-            expect(page.locator(".catalog-card").filter(has_text=name)).to_have_count(1)
-            nav.get_by_role("button", name="Дневник").click()
+            form = page.locator("#portionForm")
+            expect(form.locator("[name=quantity]")).to_have_value("200")
+            expect(form.locator(".portion-preview")).to_have_text("Выбрано: 200 г · 470 ккал")
+            expect(form.locator('[data-nutrient="protein"] b')).to_have_text("Нет данных")
+            expect(form.locator('[data-nutrient="fat"] b')).to_have_text("≈6,4 г")
             expect(page.locator(".hero .value b")).to_have_text("375")
+            form.locator("[name=quantity]").fill("150")
+            expect(form.locator(".portion-preview")).to_have_text("Выбрано: 150 г · 352,5 ккал")
+            form.locator("button[type=submit]").click()
+            expect(page.locator(".hero .value b")).to_have_text("727,5")
+            expect(page.locator(".entryline").filter(has_text=name)).to_have_count(1)
+            nav.get_by_role("button", name="Каталог").click()
+            page.locator("#searchfood").fill(name)
+            card = page.locator(".catalog-card").filter(has_text=name)
+            expect(card).to_have_count(1)
+            expect(card.locator(".catalog-portion")).to_have_text("Порция: 200 г · 470 ккал")
+            expect(card.locator(".portion-other")).to_contain_text("150 г")
+            nav.get_by_role("button", name="Дневник").click()
+            expect(page.locator(".hero .value b")).to_have_text("727,5")
             nav.get_by_role("button", name="Настройки").click()
             expect(page.get_by_role("heading", name="Android · Health Connect")).to_be_visible()
             page.get_by_role("button", name="Выйти", exact=True).click()

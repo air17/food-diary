@@ -65,6 +65,7 @@ class Nutrition(Model):
 class Serving(Model):
     name: Short
     quantity: Qty
+    learned: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class Ingredient(Model):
@@ -111,6 +112,17 @@ class Entry(Model):
     note: Note = ""
     nutrients: Nutrition | None = None
     estimated: list[NutKey] | None = Field(default=None, max_length=8)
+
+
+class FoodEntry(Model):
+    food: Food
+    entry: Entry
+
+    @model_validator(mode="after")
+    def matched(self):
+        if self.food.id != self.entry.food_id or self.food.archived or self.entry.nutrients is not None:
+            raise ValueError("Invalid new food and entry")
+        return self
 
 
 class Profile(Model):

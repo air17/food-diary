@@ -123,6 +123,12 @@ LABEL_OUTPUT = schema_obj(
         "nutrients": NUTRIENTS,
         "estimated": {"type": "array", "items": {"type": "string", "enum": list(NUTRIENTS["properties"])}},
         "ingredients": nullable(STR),
+        "servings": {
+            "type": "array",
+            "items": schema_obj(
+                {"name": STR, "quantity": NUM, "unit": {"type": "string", "enum": ["g", "ml", "pc"]}}
+            ),
+        },
         "message": STR,
     }
 )

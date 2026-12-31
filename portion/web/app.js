@@ -333,7 +333,7 @@ function syncComposerControls() {
   if (reset) reset.disabled = S.submittingCommand || S.resettingCommand;
 }
 function composer() {
-  return `<section class="card composer"><div class="between composer-head"><h2>Что добавить?</h2><div class="row"><span class="pill">Codex</span>${btn("newquestion", "Новый вопрос", "quiet", 'aria-label="Новый вопрос"')}</div></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="${h(phrasePlaceholder())}">${h(S.draft)}</textarea><div class="between"><div class="row">${btn("manual", "Вручную", "quiet")}${btn("labelphoto", "Фото этикетки", "quiet")}</div><button class="primary" type="submit" ${commandPending() ? "disabled" : ""}>${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
+  return `<section class="card composer"><div class="between composer-head"><h2>Что добавить?</h2><div class="row"><span class="pill">Codex</span>${btn("newquestion", "Новый вопрос", "quiet", 'aria-label="Новый вопрос"')}</div></div><form id="inputForm"><label for="phrase" class="sr">Запись или вопрос о питании</label><textarea id="phrase" required maxlength="3000" rows="2" placeholder="${h(phrasePlaceholder())}">${h(S.draft)}</textarea><div class="between"><div class="row">${btn("manual", "Из списка", "quiet")}${btn("labelphoto", "Фото этикетки", "quiet")}</div><button class="primary" type="submit" ${commandPending() ? "disabled" : ""}>${ic("send", 17)} Отправить</button></div></form><div id="jobarea" class="statusarea" aria-live="polite">${jobView(S.job)}</div></section>`;
 }
 const stlabel = {
   queued: "В очереди",
@@ -838,6 +838,8 @@ const field = (name, title, value, type = "text", extra = "") =>
 const formend = (submit = "Сохранить", extra = "") =>
   `<p class="errorline" role="alert"></p><div class="actions">${extra}${btn("close", "Отмена", "quiet")}<button class="primary" type="submit">${submit}</button></div>`;
 let selected = null,
+  pendingFood = null,
+  foodEntryMode = false,
   edit = null,
   recipeRows = [];
 function mealField(v = "") {
@@ -848,11 +850,11 @@ function mealField(v = "") {
 function initialQuantity(f) {
   // A piece always starts at one, even if a past meal contained several.
   if (f.unit === "pc") return 1;
-  const saved = f.servings ?? [];
+  const saved = (f.servings ?? []).filter(s=>!s.learned);
   if (saved.length === 1) return saved[0].quantity;
   // Respect an explicitly named normal portion and retain a matching
   // nutrition basis, otherwise use the first saved option in catalog order.
-  return saved.find(s => /обычн|стандартн/i.test(s.name))?.quantity ??
+  return saved.find(s => /обычн|стандартн|порция по этикетке/i.test(s.name))?.quantity ??
     saved.find(s => s.quantity === f.base_qty)?.quantity ??
     saved[0]?.quantity ?? f.base_qty;
 }
@@ -861,7 +863,7 @@ function amountText(f, quantity) {
 }
 function portionSummary(f) {
   const qty = initialQuantity(f);
-  const known = f.unit === "pc" || (f.servings ?? []).some(s => s.quantity === qty);
+  const known = f.unit === "pc" || (f.servings ?? []).some(s => !s.learned && s.quantity === qty);
   return (known ? "Порция: " : "За ") + h(amountText(f, qty)) + " · " +
     foodNumber(f,"kcal",qty / f.base_qty) + " ккал";
 }
@@ -874,11 +876,18 @@ function otherPortions(f) {
 }
 function servingName(f, s) {
   const amount = amountText(f, s.quantity);
+  if(s.learned)return amount;
   // Imported labels often consist only of the quantity; avoid showing it twice.
   const norm = v => v.replace(/\s/g,"").replace(",",".").replace(/\.$/,"").toLowerCase();
   return norm(s.name) === norm(amount) ? amount : s.name + " · " + amount;
 }
-function portionFields(f) {
+function portionReadings(f, qty, live=false) {
+  return '<span class="plan-readings portion-readings"'+(live?' data-basis="'+h(f.base_qty)+'" aria-live="polite"':'')+'>'+Object.keys(labels).filter(k=>k!=="kcal").map(k=>{
+    const v=f.nutrients[k], unknown=v==null, approx=f.estimated?.includes(k)??false;
+    return '<span class="plan-reading" data-nutrient="'+k+'"><span>'+h(labels[k])+'</span><b data-value="'+h(v??"")+'" data-approx="'+approx+'"'+(unknown?' class="plan-unknown"':'')+'>'+h(unknown?"Нет данных":(approx?"≈":"")+fmt(v*qty/f.base_qty)+" "+unit(k))+'</b></span>';
+  }).join('')+'</span>';
+}
+function portionFields(f, full=false) {
   const qty = initialQuantity(f), saved = f.servings ?? [];
   const options = saved.length ? '<div class="portion-options"><span class="miniText">Сохранённые порции</span><div class="row">' +
     saved.map(s => btn("serving", h(servingName(f,s)), "btn serving-choice",
@@ -889,7 +898,7 @@ function portionFields(f) {
     '<output class="portion-preview" aria-live="polite" data-base="' + h(f.base_qty) +
     '" data-kcal="' + h(f.nutrients.kcal ?? "") + '" data-approx="' + (f.estimated?.includes("kcal") ?? false) +
     '" data-unit="' + h(f.unit) + '">Выбрано: ' + h(amountText(f,qty)) + ' · ' +
-    foodNumber(f,"kcal",qty/f.base_qty) + ' ккал</output>';
+    (f.nutrients.kcal==null?'Нет данных о калориях':foodNumber(f,"kcal",qty/f.base_qty)+' ккал') + '</output>' + (full?portionReadings(f,qty,true):"");
 }
 function validQuantity(raw) {
   const value = Number(raw);
@@ -901,10 +910,15 @@ function refreshPortionPreview(form) {
   const qty = validQuantity(form.elements.quantity.value.trim().replace(",","."));
   for (const b of form.querySelectorAll(".serving-choice"))
     b.setAttribute("aria-pressed", String(qty !== null && Number(b.dataset.qty) === qty));
+  const readings = form.querySelector(".portion-readings[data-basis]");
+  if(readings){for(const node of readings.querySelectorAll("b[data-value]")){
+    node.textContent=qty===null?"—":node.dataset.value===""?"Нет данных":
+      (node.dataset.approx==="true"?"≈":"")+fmt(Number(node.dataset.value)*qty/Number(readings.dataset.basis))+" г";
+  }}
   if (qty === null) { preview.textContent = "Укажи количество"; return; }
-  const kcal = preview.dataset.kcal === "" ? "—" :
-    (preview.dataset.approx === "true" ? "≈" : "") + fmt(Number(preview.dataset.kcal)*qty/Number(preview.dataset.base));
-  preview.textContent = "Выбрано: " + fmt(qty) + " " + units[preview.dataset.unit] + " · " + kcal + " ккал";
+  const kcal = preview.dataset.kcal === "" ? "Нет данных о калориях" :
+    (preview.dataset.approx === "true" ? "≈" : "") + fmt(Number(preview.dataset.kcal)*qty/Number(preview.dataset.base)) + " ккал";
+  preview.textContent = "Выбрано: " + fmt(qty) + " " + units[preview.dataset.unit] + " · " + kcal;
 }
 const quantityField = (unitCode, qty) =>
   field("quantity", "Количество, " + units[unitCode], qty, "text",
@@ -963,11 +977,15 @@ function occurrenceFields(form, data, seen) {
 async function pick(id) {
   let f = await api("/api/food/" + encodeURIComponent(id));
   if (f.archived) { toast("Карточка в архиве."); return; }
+  openPortion(f);
+}
+function openPortion(f, draft=null) {
   selected = f;
+  pendingFood = draft;
   edit = null;
   const seen=clockSnapshot(), current=S.date === seen.day;
   modalOpen(
-    `<form id="portionForm" class="form" data-zone="${h(seen.zone)}" data-instant="${current ? h(seen.instant) : ""}"><h2>${h(f.name)}</h2>${portionFields(f)}<div class="grid">${field("day", "День дневника", S.date, "date", "required")}${field("local_time", "Время", current ? seen.clock : "", "time")}</div><small class="actual-day miniText"></small>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить")}</form>`,
+    `<form id="portionForm" class="form" data-zone="${h(seen.zone)}" data-instant="${current ? h(seen.instant) : ""}"><h2>${h(f.name)}</h2>${draft?'<p class="miniText">Продукт и съеденная порция будут сохранены вместе после подтверждения.</p>':""}${portionFields(f,true)}<div class="grid">${field("day", "День дневника", S.date, "date", "required")}${field("local_time", "Время", current ? seen.clock : "", "time")}</div><small class="actual-day miniText"></small>${mealField()}<label><span><input type="checkbox" name="assumed"> Только предположение</span></label>${formend("Добавить",draft?btn("edit-pending-food","Изменить карточку","btn"):"")}</form>`,
   );
   actualHint(box.querySelector("#portionForm"));
 }
@@ -996,7 +1014,7 @@ async function pickerSearch(q) {
     r.items
       .map(
         (f) =>
-          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span class="portion-picker-name">${h(f.name)}<small class="miniText">${portionSummary(f)}</small></span></button>`,
+          `<button class="historyrow between" data-action="pick" data-id="${h(f.id)}"><span class="portion-picker-name">${h(f.name)}<small class="miniText">${portionSummary(f)}</small>${portionReadings(f,initialQuantity(f))}</span></button>`,
       )
       .join("") ||
     '<p class="miniText">Продукт не найден. Можно создать карточку ниже.</p>';
@@ -1020,7 +1038,9 @@ async function catSearch(q, more = false) {
   document.querySelector("#foodlist").innerHTML = listFoods(S.foods);
   catMore();
 }
-function foodForm(f = null, draft = false) {
+function foodForm(f = null, draft = false, addToDiary = false) {
+  foodEntryMode = addToDiary;
+  pendingFood = null;
   selected = draft ? null : f;
   const unitOpts = Object.entries(units)
     .map(
@@ -1052,7 +1072,7 @@ function foodForm(f = null, draft = false) {
       )
       .join(
         "",
-      )}</fieldset><label>Состав · необязательно<textarea name="ingredients" maxlength="1800">${h(f?.ingredients ?? "")}</textarea></label>${field("source", "Источник", f?.source ?? "", "text", 'placeholder="Например: этикетка"')}${field("aliases", "Синонимы через запятую", f?.aliases?.join(", ") ?? "")}<label>Обычные порции, каждая с новой строки<textarea name="servings" placeholder="чашка = 250">${h((f?.servings ?? []).map((s) => s.name + " = " + s.quantity).join("\n"))}</textarea></label>${f ? '<label><span><input type="checkbox" name="archived" ' + (f.archived ? "checked" : "") + '> Скрыть из каталога (архив)</span></label>' : ""}${f?.archived ? '<p class="miniText">Чтобы вернуть карточку, уточни ккал, БЖУ и насыщенные жиры и сними отметку «Скрыть из каталога». Прошлые записи не изменятся.</p>' : ""}${formend()}</form>`,
+      )}</fieldset><label>Состав · необязательно<textarea name="ingredients" maxlength="1800">${h(f?.ingredients ?? "")}</textarea></label>${field("source", "Источник", f?.source ?? "", "text", 'placeholder="Например: этикетка"')}${field("aliases", "Синонимы через запятую", f?.aliases?.join(", ") ?? "")}<label>Обычные порции, каждая с новой строки<textarea name="servings" placeholder="чашка = 250">${h((f?.servings ?? []).map((s) => s.name + " = " + s.quantity).join("\n"))}</textarea></label>${f && !draft ? '<label><span><input type="checkbox" name="archived" ' + (f.archived ? "checked" : "") + '> Скрыть из каталога (архив)</span></label>' : ""}${f?.archived ? '<p class="miniText">Чтобы вернуть карточку, уточни ккал, БЖУ и насыщенные жиры и сними отметку «Скрыть из каталога». Прошлые записи не изменятся.</p>' : ""}${formend(addToDiary?"Выбрать порцию":"Сохранить")}</form>`,
   );
 }
 function openRecipe(ingredients) {
@@ -1115,6 +1135,7 @@ async function handleAct(b) {
     await saveDayFiber(dt, null); return;
   }
   if (a === "pick") return pick(id);
+  if (a === "edit-pending-food" && pendingFood) return foodForm(pendingFood,true,true);
   if (a === "manual") { watchGoalClock(); return manual(); }
   if (a === "editentry") return editEntry(id);
   if (a === "serving") {
@@ -1127,13 +1148,14 @@ async function handleAct(b) {
     return;
   }
   if (a === "labelphoto") {
+    const addToDiary=S.page==="diary";
     openLabel({modalOpen, box, modal, csrf: S.csrf, review: draft => foodForm({
       ...draft, source: "Этикетка · распознано по фото",
-    }, true)});
+    }, true, addToDiary)});
     return;
   }
   if (a === "newfood") {
-    foodForm();
+    foodForm(null,false,S.page==="diary");
     return;
   }
   if (a === "foodsettings") {
@@ -1451,12 +1473,11 @@ async function submitForm(ev) {
           ek = key();
           form.dataset.entrykey = ek;
         }
-        await api("/api/entries", "POST", {
-          ...data,
-          external_id: ek,
-          food_id: selected.id,
-          source: "Ручной ввод",
-        });
+        const entry={...data,external_id:ek,food_id:selected.id,
+          source:pendingFood?.source?.startsWith("Этикетка")?"Фото этикетки":"Ручной ввод"};
+        if(pendingFood)await api("/api/foods/with-entry","POST",{food:pendingFood,entry});
+        else await api("/api/entries","POST",entry);
+        pendingFood=null;
       } else
         await api(
           "/api/entries/" + encodeURIComponent(edit.external_id),
@@ -1479,10 +1500,9 @@ async function submitForm(ev) {
         .map((line) => {
           const m = line.match(/^(.+?)\s*=\s*(\d+(?:[.,]\d+)?)$/);
           if (!m) throw Error("Порция записывается так: чашка = 250");
-          return {
-            name: m[1].trim(),
-            quantity: Number(m[2].replace(",", ".")),
-          };
+          const name=m[1].trim(), quantity=Number(m[2].replace(",", "."));
+          const prior=selected?.servings?.find(s=>s.name===name&&s.quantity===quantity&&s.learned);
+          return {name,quantity,...(prior?{learned:true}:{})};
         });
       const food = {
         id: selected?.id ?? "food-" + key(),
@@ -1501,6 +1521,11 @@ async function submitForm(ev) {
         servings,
         recipe: selected?.recipe ?? [],
       };
+      if(foodEntryMode&&!selected){
+        if(!food.name.trim()||!food.unit||!Number.isFinite(food.base_qty)||food.base_qty<=0||food.archived)throw Error("Проверь название, единицу и основу расчёта.");
+        if(servings.some(s=>!s.name||!Number.isFinite(s.quantity)||s.quantity<=0||s.quantity>999999)||servings.length>30)throw Error("Проверь размеры порций.");
+        openPortion(food,food);return;
+      }
       if (selected)
         await api("/api/foods/" + encodeURIComponent(selected.id), "PUT", {
           previous: selected.etag,

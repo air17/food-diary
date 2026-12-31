@@ -77,6 +77,88 @@ class Labels(unittest.TestCase):
             with self.assertRaisesRegex(codex.ModelError, "инструменты"):
                 asyncio.run(codex.run(ctx, str(fixture), timeout=5))
 
+    def test_recognized_serving_is_not_the_nutrition_basis(self):
+        draft = labels.verified(
+            {
+                "name": "Тестовая упаковка",
+                "unit": "g",
+                "base_qty": 100,
+                "nutrients": {"kcal": 83},
+                "ingredients": None,
+                "estimated": [],
+                "message": "Проверь",
+                "servings": [
+                    {"name": "Порция по этикетке", "quantity": 40, "unit": "g"},
+                    {"name": "Упаковка", "quantity": 200, "unit": "g"},
+                    {"name": "Повтор", "quantity": 200, "unit": "g"},
+                    {"name": "Несовместимая единица", "quantity": 90, "unit": "ml"},
+                ],
+            }
+        )
+        self.assertEqual(draft["base_qty"], 100)
+        self.assertEqual(draft["nutrients"]["kcal"], 83)
+        self.assertEqual([s["quantity"] for s in draft["servings"]], [40, 200])
+        self.assertIn("servings", codex.LABEL_OUTPUT["properties"])
+
+    def test_label_food_and_entry_are_atomic_and_new_serving_is_learned_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = store_at(td)
+            cfg = Settings(Path(td), "http://localhost", Path(td) / "offline.sock")
+            with TestClient(make_app(cfg, worker=False), base_url=cfg.origin) as c:
+                c.headers["x-csrf-token"] = c.post(
+                    "/api/login", json={"password": "not-a-real-password"}
+                ).json()["csrf"]
+                food = {
+                    "id": "food-label",
+                    "name": "Молочный продукт",
+                    "base_qty": 100,
+                    "unit": "g",
+                    "nutrients": {"kcal": 83, "protein": 10},
+                    "servings": [{"name": "Упаковка", "quantity": 200}],
+                }
+                entry = {
+                    "external_id": "label-meal",
+                    "food_id": food["id"],
+                    "day": "2030-01-02",
+                    "quantity": 150,
+                    "timezone": "invalid/timezone",
+                    "status": "confirmed",
+                }
+                self.assertEqual(
+                    c.post("/api/foods/with-entry", json={"food": food, "entry": entry}).status_code, 409
+                )
+                with store.open() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM foods").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT count(*) FROM entries").fetchone()[0], 0)
+                entry["timezone"] = "Europe/Madrid"
+                payload = {"food": food, "entry": entry}
+                result = c.post("/api/foods/with-entry", json=payload)
+                result.raise_for_status()
+                self.assertEqual(result.json()["entry"]["nutrients"]["kcal"], 124.5)
+                self.assertTrue(result.json()["added"])
+                self.assertFalse(c.post("/api/foods/with-entry", json=payload).json()["added"])
+                saved = c.get("/api/food/food-label").json()
+                self.assertEqual(
+                    saved["servings"],
+                    [
+                        {"name": "Упаковка", "quantity": 200.0},
+                        {"name": "150 г", "quantity": 150.0, "learned": True},
+                    ],
+                )
+                assumed = {**entry, "external_id": "assumed-label", "quantity": 125, "status": "assumed"}
+                c.post("/api/entries", json=assumed).raise_for_status()
+                self.assertEqual(c.get("/api/food/food-label").json()["servings"], saved["servings"])
+                c.post(
+                    "/api/entries", json={**entry, "external_id": "another-label", "quantity": 150}
+                ).raise_for_status()
+                self.assertEqual(c.get("/api/food/food-label").json()["servings"], saved["servings"])
+                edit = {"revision": 1, "quantity": 175, "day": entry["day"], "status": "confirmed"}
+                c.put("/api/entries/label-meal", json=edit).raise_for_status()
+                self.assertEqual(
+                    [s["quantity"] for s in c.get("/api/food/food-label").json()["servings"]],
+                    [200, 150, 175],
+                )
+
     def test_endpoint_scoping_draft_no_autosave(self):
         seen = []
 

@@ -48,10 +48,14 @@ def check_entry_form(browser, origin):
             date = page.locator("#selectdate")
             date.fill(day)
             expect(page.get_by_role("heading", name="Сегодня", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Вручную", exact=True).tap()
+            page.get_by_role("button", name="Из списка", exact=True).tap()
             page.locator("#picksearch").fill(fruit["name"])
             choice = page.locator("#pickerList button").filter(has_text=fruit["name"])
             expect(choice).to_contain_text("Порция: 1 шт. · 70 ккал")
+            expect(choice.locator('.portion-readings [data-nutrient="protein"] b')).to_have_text(
+                "Нет данных"
+            )
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth+1")
             choice.tap()
             form = page.locator("#portionForm")
             amount, clock = form.locator("[name=quantity]"), form.locator("[name=local_time]")
